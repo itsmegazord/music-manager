@@ -71,7 +71,10 @@ let orgPlaylists = [];   // all owned playlists with counts, for the source pick
 const orgDraftKey = pid => 'org_draft_' + pid;
 const orgDraft = () => LS.get(orgDraftKey(O.src.id)) || {};
 const orgSaveDraft = d => LS.set(orgDraftKey(O.src.id), d);
-const freeAgents = () => orgPlaylists.find(p => p.name === FREE_AGENTS_NAME);
+// Matches "Free Agents" plus anything after it ("Free Agents (Unassigned)", emoji in front, any capitalization).
+const isInboxName = n => /^[^\p{L}\p{N}]*free\s*agents\b/iu.test((n || '').trim());
+const freeAgents = () => orgPlaylists.find(p => p.name === FREE_AGENTS_NAME) || orgPlaylists.find(p => isInboxName(p.name));
+const isInbox = p => !!p && freeAgents()?.id === p.id;
 
 async function orgOpenPicker() {
   show('orgsrc');
@@ -85,17 +88,18 @@ async function orgOpenPicker() {
     const emoji = orgPlaylists.filter(p => isEmojiOnly(p.name))
       .sort((a, b) => (b.name === ORG_FIRST_SOURCE) - (a.name === ORG_FIRST_SOURCE));
     const emojiFull = emoji.filter(p => p.total !== 0), emojiEmpty = emoji.filter(p => p.total === 0);
-    const others = orgPlaylists.filter(p => !isEmojiOnly(p.name));
+    const others = orgPlaylists.filter(p => !isEmojiOnly(p.name) && !isInbox(p));
     const row = p => `<div class="item" data-id="${esc(p.id)}">
         ${p.img ? `<img src="${esc(p.img)}" alt="" loading="lazy">` : '<div class="ph"></div>'}
         <div class="meta"><div class="t ellipsis">${esc(p.name)}</div>
-        <div class="s">${p.total != null ? plural(p.total, 'song') : ''}${NAME_PROPOSALS[p.name] ? ' · idea: ' + esc(NAME_PROPOSALS[p.name]) : ''}${p.name === FREE_AGENTS_NAME ? ' · review inbox' : ''}</div></div>
-        ${p.name === ORG_FIRST_SOURCE ? '<span class="tag">Start here</span>' : ''}</div>`;
+        <div class="s">${p.total != null ? plural(p.total, 'song') : ''}${NAME_PROPOSALS[p.name] ? ' · idea: ' + esc(NAME_PROPOSALS[p.name]) : ''}${isInbox(p) ? ' · review inbox' : ''}</div></div>
+        ${p.name === ORG_FIRST_SOURCE ? '<span class="tag">Start here</span>' : ''}${isInbox(p) ? '<span class="tag">Sort me</span>' : ''}</div>`;
     const fa = freeAgents();
     $('orgSrcList').innerHTML =
       `<p class="dim tiny">Preview only. Nothing in Spotify changes from this screen.</p>`
-      + (fa ? (fa.public ? `<p class="tiny warnline">"${FREE_AGENTS_NAME}" is public. The review inbox is meant to be private.</p>` : '')
+      + (fa ? (fa.public ? `<p class="tiny warnline">"${esc(fa.name)}" is public. The review inbox is meant to be private.</p>` : '')
             : `<p class="tiny warnline">No playlist named "${FREE_AGENTS_NAME}" was found, so there is no review inbox yet.</p>`)
+      + (fa ? `<h3 class="sec">Review inbox</h3>` + row(fa) : '')
       + `<h3 class="sec">Emoji playlists (can be retired)</h3>` + (emojiFull.map(row).join('') || '<p class="dim tiny">None found.</p>')
       + (emojiEmpty.length ? `<h3 class="sec">Empty emoji playlists</h3><p class="dim tiny">Nothing to move. Delete them in Spotify whenever you like.</p>` + emojiEmpty.map(row).join('') : '')
       + `<h3 class="sec">Kept playlists</h3>` + others.map(row).join('');
@@ -109,7 +113,7 @@ async function orgOpen(pid, force) {
   $('orgTitle').textContent = src.name;
   $('orgSummary').innerHTML = ''; $('orgFilters').innerHTML = '';
   const homes = orgPlaylists.filter(p => p.id !== pid && (!isEmojiOnly(p.name)))
-    .map(p => ({ ...p, inbox: p.name === FREE_AGENTS_NAME }));
+    .map(p => ({ ...p, inbox: isInbox(p) }));
   const emojiOthers = orgPlaylists.filter(p => p.id !== pid && isEmojiOnly(p.name));
   const toRead = [src, ...homes, ...emojiOthers];
   try {
@@ -122,6 +126,7 @@ async function orgOpen(pid, force) {
 
   const srcIx = orgIdx.get(pid);
   const emojiSource = isEmojiOnly(src.name);
+  const inboxSource = isInbox(src);
   const seen = new Set(), rows = [];
   for (const x of srcIx.entries) {
     const key = x.uri || ('#' + rows.length);
@@ -151,10 +156,10 @@ async function orgOpen(pid, force) {
         return { id: h.id, n };
       }).filter(s => s.n > 0).sort((a, b) => b.n - a.n).slice(0, 3);
     }
-    r.status = r.flag ? 'flag' : r.inHomes.length ? 'home' : emojiSource ? 'needs' : 'only';
+    r.status = r.flag ? 'flag' : r.inHomes.length ? 'home' : (emojiSource || inboxSource) ? 'needs' : 'only';
     rows.push(r);
   }
-  O = { src, rows, emojiSource, homes, emojiOthers, filter: null };
+  O = { src, rows, emojiSource, inboxSource, homes, emojiOthers, filter: null };
   // Drop draft picks that no longer make sense (song left the source, or now already in that playlist)
   const d = orgDraft(); let changed = false;
   for (const k of Object.keys(d)) {
@@ -182,24 +187,28 @@ function orgReadiness() {
 
 function orgRender() {
   const d = orgDraft(), rd = orgReadiness();
-  const st = O.emojiSource
+  const st = O.inboxSource
+    ? (rd.total === 0 ? '<b class="ok">Inbox empty.</b>'
+      : `<b>${plural(rd.home, "song")} already in a playlist</b>, so ${rd.home === 1 ? "it doesn" : "they don"}'t need to stay in Free Agents. <b>${rd.needs} true free agent${rd.needs === 1 ? "" : "s"}</b> (in no playlist yet), fine to stay or file now${rd.planned ? ` (${rd.planned} picked in your draft, not applied)` : ''}.`)
+    : O.emojiSource
     ? (rd.total === 0 ? '<b>Empty.</b> Nothing to move. You can delete it in Spotify.'
       : rd.ready ? '<b class="ok">Ready to retire.</b> Every song already has a home. Deleting it is up to you.'
       : `<b class="warnc">Not ready to retire.</b> ${rd.needs} without a home${rd.planned ? ` (${rd.planned} planned in your draft, not applied)` : ''}${rd.flagged ? `, ${rd.flagged} flagged` : ''}.`)
     : 'This is a kept playlist. Use this to see where its songs also live and pick extra homes.';
   $('orgSummary').innerHTML = `<div class="sumcard">
-      <div class="tiny dim">${plural(rd.total, 'song')} · ${rd.home} already filed${O.emojiSource ? ` · ${rd.needs} need a home` : ''} · ${rd.flagged} flagged</div>
+      <div class="tiny dim">${plural(rd.total, 'song')} · ${rd.home} already filed${O.emojiSource || O.inboxSource ? ` · ${rd.needs} need a home` : ''} · ${rd.flagged} flagged</div>
       <div>${st}</div></div>`;
   const n = s => O.rows.filter(r => s === 'all' || r.status === s).length;
-  const tabs = [['needs', 'Needs input'], ['flag', 'Flagged'], ['home', 'Filed'], ['only', 'Only here'], ['all', 'All']]
+  const tabs = [['needs', O.inboxSource ? 'Free agents' : 'Needs input'], ['flag', 'Flagged'], ['home', O.inboxSource ? 'Already filed' : 'Filed'], ['only', 'Only here'], ['all', 'All']]
     .filter(([k]) => k === 'all' || n(k));
   $('orgFilters').innerHTML = tabs.map(([k, l]) => `<button class="chip ${O.filter === k ? 'on' : ''}" data-f="${k}">${l} ${n(k)}</button>`).join('');
   $('orgFilters').querySelectorAll('.chip').forEach(c => c.onclick = () => { O.filter = c.dataset.f; orgRender(); });
   const list = O.rows.filter(r => O.filter === 'all' || r.status === O.filter);
   $('orgList').innerHTML = list.map(r => {
     const picks = d[r.key] || [];
-    const line = r.status === 'home' ? `<div class="s ellipsis">✓ In ${r.inHomes.map(p => esc(orgName(p))).join(', ')}</div>`
+    const line = r.status === 'home' ? `<div class="s ellipsis">✓ In ${r.inHomes.map(p => esc(orgName(p))).join(', ')}${O.inboxSource ? ' · can leave Free Agents' : ''}</div>`
       : r.status === 'flag' ? `<div class="s warnc ellipsis">⚠ ${esc(r.flag)}</div>`
+      : r.status === 'needs' && O.inboxSource ? `<div class="s ellipsis">Free agent: in no playlist yet</div>`
       : r.status === 'needs' ? `<div class="s warnc ellipsis">No home yet${r.inEmoji.length ? ' (also in ' + r.inEmoji.map(p => esc(orgName(p))).join(' ') + ')' : ''}</div>`
       : `<div class="s ellipsis">Only in this playlist</div>`;
     const pick = picks.length ? `<div class="to ellipsis">Draft: + ${picks.map(p => esc(orgName(p))).join(', ')}</div>` : '';

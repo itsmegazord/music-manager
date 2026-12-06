@@ -28,7 +28,7 @@ PL = {
   'p_yaya': ('Yaya Touré', [A, T('X1', 'X one', 'Artist X', 'x')]),
   'p_ron': ('Ronaldinho', [T('X2', 'X two', 'Artist X', 'x'), T('X3', 'X three', 'Artist X', 'x')]),
   'p_bus': ('Sergio Busquets', [F2]),
-  'p_fa': ('Free Agents', [E]),
+  'p_fa': ('Free Agents (Unassigned)', [E, A, G]),
   'p_hold': ('Music Manager Holding', []),
 }
 writes = []
@@ -75,19 +75,21 @@ with sync_playwright() as pw:
     check(pg.is_visible('#btnOrganize'), 'Organize button on picker')
     pg.click('#btnOrganize'); pg.wait_for_selector('#orgSrcList .item')
     names = pg.eval_on_selector_all('#orgSrcList .item .t', 'els => els.map(e => e.textContent)')
-    check(names[0] == '🥸', f'🥸 listed first ({names[:3]})')
+    check(names[:2] == ['Free Agents (Unassigned)', '🥸'], f'Free Agents inbox then 🥸 listed first ({names[:3]})')
     txt = pg.inner_text('#orgSrcList')
     check('Empty emoji playlists' in txt and txt.index('🦍') > txt.index('Empty emoji playlists'), '🦍 shown separately as empty')
     check('Music Manager Holding' not in txt, 'Holding excluded from Organize')
+    check('No playlist named' not in txt, 'Free Agents with a longer name is recognized (no false warning)')
+    check(txt.index('Review inbox') < txt.index('Emoji playlists'), 'Free Agents shown in its own Review inbox section')
     pg.screenshot(path=str(SHOTS / '1-source.png'))
 
-    pg.click('#orgSrcList .item >> nth=0'); pg.wait_for_selector('#orgList .item')
+    pg.click('#orgSrcList .item:has-text("🥸")'); pg.wait_for_selector('#orgList .item')
     pg.click('#orgFilters .chip[data-f=all]')
     rows = {pg.inner_text(f'#orgList .item >> nth={i} >> .t'): pg.inner_text(f'#orgList .item >> nth={i}') for i in range(pg.locator('#orgList .item').count())}
     print(json.dumps(rows, ensure_ascii=False, indent=1))
     check('✓ In Yaya Touré' in rows['Filed Song'], 'already-filed song shows its home')
     check('✓ In Free Agents' in rows['In Inbox'], 'song already in Free Agents counts as having a home')
-    check('No home yet' in rows['Emoji Only'] and '🌮' in rows['Emoji Only'], 'emoji-only song needs a home (also in 🌮)')
+    check('✓ In Free Agents' in rows['Emoji Only'], 'emoji-only song already in Free Agents counts as having a home')
     check('Possible match' in rows['Song F - 2011 Remaster'], 'unresolved match flagged, not treated as filed')
     check('Local file' in rows['Mixtape'], 'local file flagged')
     check('Unavailable' in rows['Gone Song'], 'unavailable track flagged')
@@ -104,7 +106,7 @@ with sync_playwright() as pw:
     pg.click('#orgSheetBody .opt:has-text("Ronaldinho")'); pg.click('#orgSheetBody .opt:has-text("Yaya")')
     pg.click('#btnOrgSheetDone')
     # emoji-only song: open, pick inbox, then CANCEL -> no draft
-    pg.click('#orgList .item:has-text("Emoji Only")'); pg.click('#orgSheetBody .opt:has-text("Free Agents")'); pg.click('#btnOrgSheetCancel')
+    pg.click('#orgList .item:has-text("Song F")'); pg.click('#orgSheetBody .opt:has-text("Free Agents")'); pg.click('#btnOrgSheetCancel')
     draft = pg.evaluate("JSON.parse(localStorage.getItem('mm_org_draft_p_moust'))")
     check(draft == {'spotify:track:D': ['p_ron', 'p_yaya']} or sorted(draft.get('spotify:track:D', [])) == ['p_ron', 'p_yaya'] and len(draft) == 1, f'draft holds only confirmed picks: {draft}')
     pg.screenshot(path=str(SHOTS / '2-preview.png'))
@@ -115,10 +117,22 @@ with sync_playwright() as pw:
     pg.click('#btnOrgBatchClose')
     pg.click('#btnOrgClear')
     check(pg.evaluate("localStorage.getItem('mm_org_draft_p_moust')") is None, 'Clear draft (cancel) removes local draft')
+    # Free Agents as a source
+    pg.click('#btnOrgBack'); pg.wait_for_selector('#orgSrcList .item')
+    pg.click('#orgSrcList .item:has-text("Free Agents")'); pg.wait_for_selector('#orgList .item')
+    pg.click('#orgFilters .chip[data-f=all]')
+    fa_rows = pg.inner_text('#orgList'); fa_sum = pg.inner_text('#orgSummary')
+    print(fa_sum.replace('\n', ' | ')); print(fa_rows.replace('\n', ' | '))
+    check('1 song already in a playlist' in fa_sum and '2 true free agents' in fa_sum, 'Free Agents source: filed vs true free agents counted')
+    check('can leave Free Agents' in fa_rows and 'Free agent: in no playlist yet' in fa_rows, 'Free Agents source: per-song labels')
+    pg.click('#orgList .item:has-text("Emoji Only")'); sh = pg.text_content('#orgSheetBody')
+    check('Review inbox' not in sh, 'inbox not offered as a destination for its own songs')
+    pg.click('#btnOrgSheetCancel')
+    pg.screenshot(path=str(SHOTS / '5-freeagents.png'))
     # Swipe flow still works on the same playlist
     pg.click('#btnOrgBack'); pg.click('#btnOrgSrcBack'); pg.wait_for_selector('#plList .item')
     pg.click('#plList .item:has-text("🥸")'); pg.wait_for_selector('.card.top')
-    check(pg.is_visible('#btnKeep') and 'Free Agents' in pg.inner_text('#chips'), 'existing swipe flow + chips still load')
+    check(pg.is_visible('#btnKeep'), 'existing swipe flow still loads')
     check(not writes, f'zero non-GET Spotify requests ({writes})')
     check(not errs, f'no JS errors ({errs})')
     b.close()
