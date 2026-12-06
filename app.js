@@ -291,6 +291,7 @@ function renderCards() {
   const cur = S.tracks[S.index], next = S.tracks[S.index + 1];
   stack.innerHTML = (next ? cardHTML(next, 'next') : '') + cardHTML(cur, 'top');
   attachSwipe(stack.querySelector('.card.top'));
+  if (pausedAt && pausedAt.uri !== cur.uri) pausedAt = null;
   sel = new Set((S.adds[cur.uri] || []).filter(pid => !S.addsApplied[cur.uri + '|' + pid])); // restores picks after undo
   $('chips').scrollLeft = 0;
   renderChips();
@@ -411,7 +412,7 @@ function initPlayer() {
       player.addListener('account_error', () => toast('Playback needs Spotify Premium.', 4500));
       player.addListener('playback_error', ({ message }) => toast('Playback: ' + message));
       player.addListener('autoplay_failed', () => { setPlayIcon(false); toast('Tap ▶ to start audio'); });
-      player.addListener('player_state_changed', s => { lastState = s; setPlayIcon(!!(s && !s.paused)); });
+      player.addListener('player_state_changed', s => { lastState = s; setPlayIcon(!!(s && !s.paused)); if (s && s.paused && s.position > 0 && s.track_window?.current_track) pausedAt = { uri: s.track_window.current_track.uri, pos: s.position }; });
       player.connect();
     };
     const sc = document.createElement('script'); sc.src = 'https://sdk.scdn.co/spotify-player.js';
@@ -428,10 +429,12 @@ async function reconnect() {
   await waitReady(8000);
 }
 // Sends the current card's song to this app's player (also takes playback back from other devices).
+let pausedAt = null; // { uri, pos } remembered when you pause, so resume continues from there
 async function playCurrent(retry = true) {
   const t = S && S.tracks[S.index]; if (!t) return;
   if (!playerReady) { try { await waitReady(8000); } catch { if (retry) { await reconnect(); return playCurrent(false); } } }
-  const pos = settings.start > 0 && t.dur > 60000 ? Math.floor(t.dur * settings.start) : 0;
+  const pos = pausedAt && pausedAt.uri === t.uri && pausedAt.pos < t.dur - 3000 ? pausedAt.pos
+    : settings.start > 0 && t.dur > 60000 ? Math.floor(t.dur * settings.start) : 0;
   try {
     await api('PUT', `/me/player/play?device_id=${deviceId}`, { uris: [t.uri], position_ms: pos });
     setPlayIcon(true);
@@ -446,15 +449,19 @@ function onPlayTap() {
   (async () => {
     try {
       if (!player) { $('ptime').textContent = 'Starting player…'; await initPlayer(); try { player.activateElement && player.activateElement(); } catch {} }
-      if (playing) { await player.pause(); setPlayIcon(false); return; }
-      userStartedPlayback = true;
       const curUri = S && S.tracks[S.index]?.uri;
-      const s = playerReady ? await player.getCurrentState() : null; // null = our device isn't the active one
+      if (playing) {
+        const st = await player.getCurrentState().catch(() => null);
+        if (st && st.track_window?.current_track?.uri === curUri) pausedAt = { uri: curUri, pos: st.position };
+        await player.pause(); setPlayIcon(false); return;
+      }
+      userStartedPlayback = true;
+      const s = playerReady ? await player.getCurrentState().catch(() => null) : null; // null = our device isn't the active one
       if (s && s.track_window?.current_track?.uri === curUri) {
         await player.resume();
-        await sleep(700);
-        const s2 = await player.getCurrentState();
-        if (!s2 || s2.paused) await playCurrent(); // resume didn't take: re-send the song
+        let ok = false;
+        for (let i = 0; i < 6 && !ok; i++) { await sleep(300); const s2 = await player.getCurrentState().catch(() => null); ok = !!(s2 && !s2.paused); }
+        if (!ok) await playCurrent(); // resume didn't take: re-send the song at the paused position
       } else await playCurrent();
     } catch (e) { toast(e.message, 4000); }
   })();
