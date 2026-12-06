@@ -794,6 +794,50 @@ async function copyExport() {
   catch { ta.removeAttribute('readonly'); ta.focus(); ta.select(); ta.setSelectionRange(0, ta.value.length); document.execCommand('copy'); ta.setAttribute('readonly', ''); ta.blur(); pinViewport(); toast('Copied. Paste it into ChatGPT.'); }
 }
 
+// ================= BACKUP =================
+// Read-only. Saves every playlist you own (names + every song) to a file you keep, and a compact copy on this phone.
+async function makeBackup(progress) {
+  me = me || await api('GET', '/me');
+  const mine = (await pageAll('/me/playlists?limit=50')).filter(p => p.owner?.id === me.id);
+  const out = { app: 'Music Manager', version: 1, at: new Date().toISOString(), user: me.id, playlists: [] };
+  let i = 0;
+  for (const p of mine) {
+    progress(`Reading ${++i} of ${mine.length}…`);
+    const items = await pageAll(`/playlists/${p.id}/items?limit=50`);
+    out.playlists.push({ id: p.id, name: p.name, description: decodeEntities(p.description || ''), public: !!p.public,
+      songs: items.map(e => { const t = entryTrack(e); return t ? { uri: t.uri, name: t.name, artist: (t.artists || []).map(a => a.name).join(', '),
+        added: e.added_at || null, ...(e.is_local || t.is_local ? { local: true } : {}) } : null; }).filter(Boolean) });
+  }
+  LS.set('backup_last', { at: out.at, playlists: out.playlists.map(p => ({ id: p.id, name: p.name, uris: p.songs.map(x => x.uri) })) });
+  return out;
+}
+const backupInfo = () => { const b = LS.get('backup_last'); return b ? { at: new Date(b.at), songs: b.playlists.reduce((a, p) => a + p.uris.length, 0), lists: b.playlists.length } : null; };
+// Two taps: the first reads everything (slow), the second hands the file to iOS (must happen right after a tap).
+function wireBackupButton(btn) {
+  let file = null;
+  const idle = btn.textContent;
+  btn.onclick = async () => {
+    if (file) {
+      try {
+        if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: 'Music Manager backup' }); }
+        else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.appendChild(a); a.click(); a.remove(); }
+        toast('Backup saved. A copy is also kept on this phone.');
+      } catch (e) { if (e.name !== 'AbortError') toast("Couldn't open the share sheet: " + e.message, 4500); }
+      pinViewport(); return;
+    }
+    btn.disabled = true;
+    try {
+      const data = await makeBackup(m => btn.textContent = m);
+      const n = data.playlists.reduce((a, p) => a + p.songs.length, 0);
+      file = new File([JSON.stringify(data, null, 1)], `music-manager-backup-${dayKey(new Date())}.json`, { type: 'application/json' });
+      btn.textContent = `Save file (${plural(data.playlists.length, 'playlist')}, ${plural(n, 'song')})`;
+      btn.classList.add('primary');
+      toast('Backup ready. Tap again to save it to Files.');
+    } catch (e) { btn.textContent = idle; toast('Backup failed: ' + e.message, 5000); }
+    finally { btn.disabled = false; }
+  };
+}
+
 // ================= RECENTLY DELETED =================
 function openDeleted() {
   const log = LS.get('removed_log') || [];
@@ -817,6 +861,7 @@ function openDeleted() {
 
 // ================= WIRING =================
 $('btnDeleted').onclick = openDeleted;
+wireBackupButton($('btnBackup'));
 $('btnDeletedClose').onclick = () => $('deletedSheet').classList.add('hidden');
 $('optGoal').onchange = e => { settings.goal = Number(e.target.value); LS.set('settings', settings); };
 $('btnGoalReview').onclick = () => { $('goalSheet').classList.add('hidden'); openReview(); };

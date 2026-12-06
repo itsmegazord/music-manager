@@ -398,7 +398,11 @@ function orgMergeRender() {
   const row = (p, sub, btn) => `<div class="item mg"><div class="meta"><div class="t ellipsis">${esc(p.name)}</div><div class="s">${sub}</div></div>
       <button class="pill" data-toggle="${esc(p.id)}">${btn}</button></div>`;
   const confirmed = !!LS.get('kept_confirmed');
-  $('mgList').innerHTML = (confirmed ? '' : `<div class="sumcard keepers">
+  const bk = backupInfo(), fresh = bk && Date.now() - bk.at < 6 * 3600e3;
+  $('mgList').innerHTML = (fresh ? `<p class="tiny ok">✓ Backup saved ${bk.at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} (${plural(bk.songs, 'song')}).</p>`
+      : `<div class="sumcard"><div><b>Save a backup first</b> (recommended)</div><div class="tiny dim">A file with every playlist and song, so anything can be rebuilt.</div>
+         <button id="btnMergeBackup">Save a backup</button></div>`)
+    + (confirmed ? '' : `<div class="sumcard keepers">
       <div><b>First, pick your keepers.</b></div>
       <div class="tiny">Keepers are the playlists you want to keep as they are. Everything else gets merged into Free Agents.
       Use <b>Keep instead</b> / <b>Merge instead</b> below, then tap <b>Confirm keepers</b>.</div></div>`)
@@ -410,6 +414,7 @@ function orgMergeRender() {
     + (P.per.map(c => row(c.p, c.toFA + c.filed + c.already + c.stays === 0 ? 'Empty' : `${c.toFA} to Free Agents · ${c.filed + c.already} already filed${c.stays ? ` · ${c.stays} stay` : ''}`, 'Keep instead')).join('') || '<p class="dim tiny">Nothing to merge.</p>')
     + `<h3 class="sec">Kept, not touched (${P.kept.length})</h3>`
     + P.kept.map(p => row(p, plural(orgIdx.get(p.id).entries.length, 'song'), 'Merge instead')).join('');
+  if ($('btnMergeBackup')) wireBackupButton($('btnMergeBackup'));
   $('mgList').querySelectorAll('[data-toggle]').forEach(b => b.onclick = () => {
     const p = orgPlaylists.find(x => x.id === b.dataset.toggle); const o = LS.get('kept_override') || {};
     o[p.id] = !isKept(p); LS.set('kept_override', o); orgMergeRender();
