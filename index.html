@@ -12,7 +12,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-192.png">
 <title>Music Manager</title>
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
 
@@ -110,6 +110,7 @@
     <label class="row"><span>Auto-play next song</span><input type="checkbox" id="optAuto"></label>
     <label class="row"><span>Start songs at</span>
       <select id="optStart"><option value="0">Beginning</option><option value="0.33">One third in</option><option value="0.5">Halfway</option></select></label>
+    <button id="btnExport">Export my playlists</button>
     <button id="btnMakeTest">Create test playlists</button>
     <button id="btnCleanTest">Clean up test songs from Holding</button>
     <button id="btnLogout">Log out</button>
@@ -117,8 +118,19 @@
   </div>
 </div>
 
+<!-- EXPORT SHEET -->
+<div id="exportSheet" class="sheet hidden">
+  <div class="sheet-body">
+    <h3>Your playlists</h3>
+    <p class="tiny dim" style="margin:0">Copy this and paste it into ChatGPT.</p>
+    <textarea id="exportText" readonly></textarea>
+    <button id="btnExportCopy" class="primary">Copy</button>
+    <button id="btnExportClose">Close</button>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden"></div>
 
-<script src="app.js?v=8"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>

@@ -708,8 +708,51 @@ async function cleanTestSongs() {
   finally { btn.disabled = false; btn.textContent = 'Clean up test songs from Holding'; }
 }
 
+// ================= EXPORT PLAYLISTS (for ChatGPT) =================
+// Read-only: lists each playlist you own with song count, visibility, description, top artists and release years.
+function decodeEntities(str) { const t = document.createElement('textarea'); t.innerHTML = str || ''; return t.value; }
+async function exportPlaylists() {
+  const btn = $('btnExport'); btn.disabled = true;
+  try {
+    me = me || await api('GET', '/me');
+    const all = await pageAll('/me/playlists?limit=50');
+    const mine = all.filter(p => p.owner?.id === me.id && !isTestName(p.name));
+    const out = [`My Spotify playlists (${mine.length}), exported ${new Date().toLocaleDateString()}`, ''];
+    let i = 0;
+    for (const p of mine) {
+      btn.textContent = `Reading ${++i} of ${mine.length}…`;
+      let tracks = [];
+      try { tracks = (await pageAll(`/playlists/${p.id}/items?limit=50`)).map(entryTrack).filter(t => t && t.type === 'track'); } catch {}
+      const artists = new Map();
+      tracks.forEach(t => { const a = t.artists?.[0]?.name; if (a) artists.set(a, (artists.get(a) || 0) + 1); });
+      const top = [...artists].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([a, n]) => `${a} (${n})`).join(', ');
+      const years = tracks.map(t => parseInt((t.album?.release_date || '').slice(0, 4))).filter(Boolean).sort((a, b) => a - b);
+      const yr = years.length ? `${years[0]}-${years[years.length - 1]}, median ${years[Math.floor(years.length / 2)]}` : 'n/a';
+      const desc = decodeEntities(p.description).trim();
+      out.push(`${i}. ${p.name}${p.name === HOLDING_NAME ? ' [holding area for removed songs]' : ''}`);
+      out.push(`   ${plural(tracks.length, "song")}, ${p.public ? 'public' : 'private'}${p.collaborative ? ', collaborative' : ''}`);
+      if (desc) out.push(`   Description: ${desc}`);
+      if (top) out.push(`   Top artists: ${top}`);
+      out.push(`   Release years: ${yr}`);
+      out.push('');
+    }
+    $('exportText').value = out.join('\n');
+    $('sheet').classList.add('hidden');
+    $('exportSheet').classList.remove('hidden');
+  } catch (e) { toast("Export failed: " + e.message, 5000); }
+  finally { btn.disabled = false; btn.textContent = 'Export my playlists'; }
+}
+async function copyExport() {
+  const ta = $('exportText');
+  try { await navigator.clipboard.writeText(ta.value); toast('Copied. Paste it into ChatGPT.'); }
+  catch { ta.removeAttribute('readonly'); ta.focus(); ta.select(); ta.setSelectionRange(0, ta.value.length); document.execCommand('copy'); ta.setAttribute('readonly', ''); ta.blur(); pinViewport(); toast('Copied. Paste it into ChatGPT.'); }
+}
+
 // ================= WIRING =================
 $('btnMakeTest').onclick = makeTestPlaylists;
+$('btnExport').onclick = exportPlaylists;
+$('btnExportCopy').onclick = copyExport;
+$('btnExportClose').onclick = () => $('exportSheet').classList.add('hidden');
 $('btnCleanTest').onclick = cleanTestSongs;
 $('btnLogin').onclick = login;
 $('btnSettings').onclick = () => { $('optAuto').checked = settings.autoplay; $('optStart').value = String(settings.start); $('sheet').classList.remove('hidden'); };
