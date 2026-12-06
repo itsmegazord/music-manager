@@ -104,7 +104,7 @@
   </div>
 </section>
 
-<!-- ORGANIZE: SOURCE PICKER (read-only) -->
+<!-- ORGANIZE: SOURCE PICKER -->
 <section id="v-orgsrc" class="view">
   <header class="bar">
     <button id="btnOrgSrcBack" class="icon" aria-label="Back">‹</button>
@@ -114,11 +114,11 @@
   <div id="orgSrcList" class="list"></div>
 </section>
 
-<!-- ORGANIZE: PREVIEW (read-only) -->
+<!-- ORGANIZE -->
 <section id="v-organize" class="view">
   <header class="bar">
     <button id="btnOrgBack" class="icon" aria-label="Back">‹</button>
-    <div class="bar-title"><div id="orgTitle" class="ellipsis"></div><div class="tiny dim">Organize preview · read-only</div></div>
+    <div class="bar-title"><div id="orgTitle" class="ellipsis"></div><div class="tiny dim">Organize · copies only</div></div>
     <button id="btnOrgRefresh" class="icon" aria-label="Re-read from Spotify">↻</button>
   </header>
   <div id="orgSummary" class="pad"></div>
@@ -144,7 +144,8 @@
   <div class="sheet-body org-sheet">
     <h3>Batch preview</h3>
     <div id="orgBatchBody" class="org-scroll"></div>
-    <button id="btnOrgBatchClose" class="primary">Close</button>
+    <button id="btnOrgApply" class="primary hidden">Apply</button>
+    <button id="btnOrgBatchClose">Close</button>
   </div>
 </div>
 
@@ -156,8 +157,6 @@
     <label class="row"><span>Start songs at</span>
       <select id="optStart"><option value="0">Beginning</option><option value="0.33">One third in</option><option value="0.5">Halfway</option></select></label>
     <button id="btnExport">Export my playlists</button>
-    <button id="btnMakeTest">Create test playlists</button>
-    <button id="btnCleanTest">Clean up test songs from Holding</button>
     <button id="btnLogout">Log out</button>
     <button id="btnCloseSheet" class="primary">Close</button>
   </div>
@@ -176,7 +175,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="app.js?v=10"></script>
-<script src="organize.js?v=11"></script>
+<script src="app.js?v=12"></script>
+<script src="organize.js?v=12"></script>
 </body>
 </html>

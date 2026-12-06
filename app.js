@@ -632,81 +632,8 @@ async function applyChanges() {
   $('btnApplyDone').classList.remove('hidden');
 }
 
-// ================= TEST PLAYLISTS =================
-// Builds "Swipe Test" (6 songs, first one twice) and "Swipe Extra" (song 2) by copying songs
-// from your largest playlist. The source playlist is only read.
-async function makeTestPlaylists() {
-  const btn = $('btnMakeTest'); btn.disabled = true; btn.textContent = 'Creating…';
-  try {
-    me = me || await api('GET', '/me');
-    const all = await pageAll('/me/playlists?limit=50');
-    const mine = all.filter(p => p.owner?.id === me.id);
-    if (mine.some(p => p.name === 'Swipe Test' || p.name === 'Swipe Extra')) { toast('Swipe Test already exists. Delete it in Spotify first to rebuild.', 4500); return; }
-    const src = mine.filter(p => !/^(Swipe |MM Test|Music Manager Holding)/.test(p.name))
-      .sort((a, b) => ((b.items || b.tracks || {}).total || 0) - ((a.items || a.tracks || {}).total || 0))[0];
-    if (!src) throw new Error('No playlist to copy songs from');
-    const page = await api('GET', `/playlists/${src.id}/items?limit=50`);
-    const uris = [...new Set(page.items.map(entryTrack).filter(t => t && t.type === 'track' && t.uri && !t.uri.startsWith('spotify:local')).map(t => t.uri))].slice(0, 6);
-    if (uris.length < 6) throw new Error(`"${src.name}" needs at least 6 songs`);
-    const test = await api('POST', '/me/playlists', { name: 'Swipe Test', public: false, description: 'Disposable test playlist for Music Manager.' });
-    await api('POST', `/playlists/${test.id}/items`, { uris: [...uris, uris[0]] });
-    const extra = await api('POST', '/me/playlists', { name: 'Swipe Extra', public: false, description: 'Disposable test playlist for Music Manager.' });
-    await api('POST', `/playlists/${extra.id}/items`, { uris: [uris[1]] });
-    toast(`Created Swipe Test and Swipe Extra using songs from "${src.name}"`, 4500);
-    $('sheet').classList.add('hidden');
-    loadPicker();
-  } catch (e) { toast("Couldn't create test playlists: " + e.message, 5000); }
-  finally { btn.disabled = false; btn.textContent = 'Create test playlists'; }
-}
-
-// ================= CLEAN UP TEST DATA =================
-// Removes songs from "Music Manager Holding" that were moved there by test sessions (Swipe Test),
-// skipping any song that a real playlist session also moved there. Clears test progress on this device.
+// Names of old setup/test playlists, kept out of lists and exports.
 const isTestName = n => /^(Swipe Test|Swipe Extra|MM Test)/.test(n || '');
-async function cleanTestSongs() {
-  const btn = $('btnCleanTest');
-  const sessions = [];
-  for (let i = 0; i < localStorage.length; i++) {
-    const k = localStorage.key(i);
-    if (k && k.startsWith('mm_session_')) { try { sessions.push([k, JSON.parse(localStorage.getItem(k))]); } catch {} }
-  }
-  const test = sessions.filter(([, x]) => x && isTestName(x.name));
-  const real = sessions.filter(([, x]) => x && !isTestName(x.name));
-  if (!test.length) { toast('No test data found in this copy of the app. Try the one where you ran Swipe Test.', 5000); return; }
-  const realUris = new Set(real.flatMap(([, x]) => Object.keys(x.applied || {})));
-  const testUris = [...new Set(test.flatMap(([, x]) => Object.keys(x.applied || {})))].filter(u => !realUris.has(u));
-  const name = u => { for (const [, x] of test) { const t = x.tracks.find(t => t.uri === u); if (t) return t.name; } return u; };
-  // Additions to real playlists made during tests are reported, never removed automatically.
-  const realAdds = [];
-  for (const [, x] of test) for (const key of Object.keys(x.addsApplied || {})) {
-    const [u, pid] = key.split('|'); const pl = owned.find(p => p.id === pid);
-    if (pl && !isTestName(pl.name)) realAdds.push(`${name(u)} → ${pl.name}`); // unknown = deleted test playlist
-  }
-  btn.disabled = true; btn.textContent = 'Checking…';
-  try {
-    const hid = LS.get('holding_id');
-    let targets = [];
-    if (hid && testUris.length) { const have = await loadContents(hid, true); targets = testUris.filter(u => have.has(u)); }
-    const lines = targets.map(u => '• ' + name(u)).join('\n');
-    const msg = (targets.length ? `Remove these ${targets.length} test song(s) from "${HOLDING_NAME}"?\n\n${lines}` : 'No test songs are in Holding.')
-      + (realAdds.length ? `\n\nNote: tests also added these to real playlists. They will NOT be touched:\n${realAdds.join('\n')}` : '')
-      + '\n\nTest progress on this device will also be cleared.';
-    const ok = confirm(msg); pinViewport();
-    if (!ok) return;
-    if (targets.length) {
-      await api('DELETE', `/playlists/${hid}/items`, { items: targets.map(uri => ({ uri })) });
-      await sleep(600);
-      const after = await loadContents(hid, true);
-      const left = targets.filter(u => after.has(u));
-      if (left.length) { toast(`${left.length} song(s) are still in Holding. Try again.`, 5000); return; }
-    }
-    test.forEach(([k]) => localStorage.removeItem(k));
-    toast(targets.length ? `Removed ${targets.length} test song(s) from Holding. Test progress cleared.` : 'Test progress cleared.', 4500);
-    $('sheet').classList.add('hidden');
-    loadPicker();
-  } catch (e) { toast("Cleanup failed: " + e.message, 5000); }
-  finally { btn.disabled = false; btn.textContent = 'Clean up test songs from Holding'; }
-}
 
 // ================= EXPORT PLAYLISTS (for ChatGPT) =================
 // Read-only: lists each playlist you own with song count, visibility, description, top artists and release years.
@@ -749,11 +676,9 @@ async function copyExport() {
 }
 
 // ================= WIRING =================
-$('btnMakeTest').onclick = makeTestPlaylists;
 $('btnExport').onclick = exportPlaylists;
 $('btnExportCopy').onclick = copyExport;
 $('btnExportClose').onclick = () => $('exportSheet').classList.add('hidden');
-$('btnCleanTest').onclick = cleanTestSongs;
 $('btnLogin').onclick = login;
 $('btnSettings').onclick = () => { $('optAuto').checked = settings.autoplay; $('optStart').value = String(settings.start); $('sheet').classList.remove('hidden'); };
 $('btnCloseSheet').onclick = () => $('sheet').classList.add('hidden');

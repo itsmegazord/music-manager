@@ -31,13 +31,25 @@ PL = {
   'p_fa': ('Free Agents (Unassigned)', [E, A, G]),
   'p_hold': ('Music Manager Holding', []),
 }
-writes = []
+writes = []      # every non-GET request
+posts = []       # accepted POSTs (playlist id)
+fail_once = {'p_yaya'}
 
 def handle(route):
     req = route.request; u = urlparse(req.url)
     if req.method != 'GET':
         writes.append(f'{req.method} {u.path}')
-        return route.fulfill(status=500, body='{"error":{"message":"write blocked in test"}}')
+        m = re.match(r'/v1/playlists/([^/]+)/items$', u.path)
+        if req.method == 'POST' and m:
+            pid = m.group(1)
+            if pid in fail_once:
+                fail_once.discard(pid)
+                return route.fulfill(status=403, json={'error': {'message': 'simulated failure'}})
+            uris = json.loads(req.post_data)['uris']; posts.append((pid, uris))
+            by = {e['item']['uri']: e for pl in PL.values() for e in pl[1] if e.get('item', {}).get('uri')}
+            PL[pid][1].extend(by[x] for x in uris)
+            return route.fulfill(status=201, json={'snapshot_id': 's'})
+        return route.fulfill(status=500, json={'error': {'message': 'write blocked in test'}})
     path = u.path.replace('/v1', '')
     if path == '/me': return route.fulfill(json={'id': 'chris'})
     if path == '/me/playlists':
@@ -111,12 +123,34 @@ with sync_playwright() as pw:
     check(draft == {'spotify:track:D': ['p_ron', 'p_yaya']} or sorted(draft.get('spotify:track:D', [])) == ['p_ron', 'p_yaya'] and len(draft) == 1, f'draft holds only confirmed picks: {draft}')
     pg.screenshot(path=str(SHOTS / '2-preview.png'))
     pg.click('#btnOrgBatch'); bt = pg.text_content('#orgBatchBody')
-    check('Applying is turned off' in bt and 'Ronaldinho' in bt, 'batch preview lists additions, apply disabled')
-    check(pg.locator('#orgBatch button:has-text("Apply")').count() == 0, 'no Apply button exists')
+    check('Ronaldinho' in bt and 'nothing is removed' in bt.lower(), 'batch preview lists additions and says copies only')
+    check(pg.is_visible('#btnOrgApply'), 'Apply button shown when draft has picks')
     pg.screenshot(path=str(SHOTS / '4-batch.png'))
-    pg.click('#btnOrgBatchClose')
-    pg.click('#btnOrgClear')
+    # cancel path first: Close then Clear draft must not write
+    pg.click('#btnOrgBatchClose'); pg.click('#btnOrgClear')
+    check(not writes, f'preview, cancel and clear sent zero writes ({writes})')
     check(pg.evaluate("localStorage.getItem('mm_org_draft_p_moust')") is None, 'Clear draft (cancel) removes local draft')
+    # re-pick and APPLY: Ronaldinho succeeds, Yaya fails once
+    pg.click('#orgList .item:has-text("Fits Two")')
+    pg.click('#orgSheetBody .opt:has-text("Ronaldinho")'); pg.click('#orgSheetBody .opt:has-text("Yaya")'); pg.click('#btnOrgSheetDone')
+    pg.click('#btnOrgBatch'); pg.click('#btnOrgApply')
+    pg.wait_for_selector('#btnApplyDone:not(.hidden)')
+    t1 = pg.inner_text('#v-apply'); print(t1.replace('\n', ' | '))
+    check("1 copy didn't go through" in t1 and pg.is_visible('#btnApplyRetry'), 'partial failure reported with Try again')
+    d1 = pg.evaluate("JSON.parse(localStorage.getItem('mm_org_draft_p_moust'))")
+    check(d1 == {'spotify:track:D': ['p_yaya']}, f'only the failed copy stays in draft ({d1})')
+    pg.click('#btnApplyRetry'); pg.wait_for_selector('#btnApplyDone:not(.hidden)')
+    t2 = pg.inner_text('#v-apply'); print(t2.replace('\n', ' | '))
+    check('Copied 1 song' in t2, 'retry succeeds')
+    cnt = lambda pid: sum(1 for e in PL[pid][1] if e['item']['uri'] == 'spotify:track:D')
+    check(cnt('p_ron') == 1 and cnt('p_yaya') == 1, 'each destination has the song exactly once (no duplicates)')
+    check([p for p, _ in posts] == ['p_ron', 'p_yaya'], f'retry did not re-post to Ronaldinho ({posts})')
+    check(all(w.startswith('POST') for w in writes), f'only POST additions, no deletes/renames ({writes})')
+    pg.screenshot(path=str(SHOTS / '6-applied.png'))
+    pg.click('#btnApplyDone'); pg.wait_for_selector('#orgList .item')
+    pg.click('#orgFilters .chip[data-f=all]')
+    check('✓ In Yaya Touré, Ronaldinho' in pg.inner_text('#orgList .item:has-text("Fits Two")') or '✓ In Ronaldinho, Yaya Touré' in pg.inner_text('#orgList .item:has-text("Fits Two")'), 'after Done, song shows both new homes (re-read from Spotify)')
+    check(pg.evaluate("localStorage.getItem('mm_org_draft_p_moust')") in (None, '{}'), 'draft empty after full success')
     # Free Agents as a source
     pg.click('#btnOrgBack'); pg.wait_for_selector('#orgSrcList .item')
     pg.click('#orgSrcList .item:has-text("Free Agents")'); pg.wait_for_selector('#orgList .item')
@@ -133,7 +167,9 @@ with sync_playwright() as pw:
     pg.click('#btnOrgBack'); pg.click('#btnOrgSrcBack'); pg.wait_for_selector('#plList .item')
     pg.click('#plList .item:has-text("🥸")'); pg.wait_for_selector('.card.top')
     check(pg.is_visible('#btnKeep'), 'existing swipe flow still loads')
-    check(not writes, f'zero non-GET Spotify requests ({writes})')
+    sw = pg.evaluate("document.getElementById('btnApplyDone').onclick === SWIPE_APPLY_BTNS[0] && document.getElementById('btnApplyRetry').onclick === applyChanges")
+    check(sw, 'swipe flow Apply/Retry buttons restored after Organize apply')
+    check(not pg.locator('#btnMakeTest, #btnCleanTest').count(), 'setup test buttons removed from Settings')
     check(not errs, f'no JS errors ({errs})')
     b.close()
 sys.exit(0 if ok else 1)

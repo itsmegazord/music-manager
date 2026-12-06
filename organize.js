@@ -1,6 +1,7 @@
-// Music Manager: Organize mode, READ-ONLY PREVIEW.
-// Loaded after app.js and reuses its helpers (api, pageAll, entryTrack, owned, me, LS, $, esc, show, toast, plural).
-// This file never sends anything but GET requests to Spotify. Picks are a local draft on this device only.
+// Music Manager: Organize mode.
+// Loaded after app.js and reuses its helpers (api, pageAll, entryTrack, addVerified, owned, me, LS, $, esc, show, toast, plural).
+// Browsing and picking only read from Spotify; picks are a local draft on this device.
+// The only write is orgApply: it COPIES drafted songs into playlists (via addVerified) after you confirm. It never removes or deletes.
 
 const FREE_AGENTS_NAME = 'Free Agents';
 const ORG_FIRST_SOURCE = '🥸';
@@ -96,7 +97,7 @@ async function orgOpenPicker() {
         ${p.name === ORG_FIRST_SOURCE ? '<span class="tag">Start here</span>' : ''}${isInbox(p) ? '<span class="tag">Sort me</span>' : ''}</div>`;
     const fa = freeAgents();
     $('orgSrcList').innerHTML =
-      `<p class="dim tiny">Preview only. Nothing in Spotify changes from this screen.</p>`
+      `<p class="dim tiny">Nothing in Spotify changes until you tap Apply and confirm. Organize only copies songs; it never removes them.</p>`
       + (fa ? (fa.public ? `<p class="tiny warnline">"${esc(fa.name)}" is public. The review inbox is meant to be private.</p>` : '')
             : `<p class="tiny warnline">No playlist named "${FREE_AGENTS_NAME}" was found, so there is no review inbox yet.</p>`)
       + (fa ? `<h3 class="sec">Review inbox</h3>` + row(fa) : '')
@@ -270,12 +271,67 @@ function orgBatch() {
     + rs.map(r => `<div class="tiny">${esc(r.name)} <span class="dim">· ${esc(r.artist)}</span></div>`).join('')).join('');
   $('orgBatchBody').innerHTML = (sec || '<p class="dim">No songs picked yet.</p>')
     + `<p class="tiny dim">Track additions only. Copies, never moves: nothing is removed from "${esc(O.src.name)}". Renames and descriptions will be a separate list.</p>`
-    + `<p class="tiny warnline">Applying is turned off in this preview. Nothing will be sent to Spotify.</p>`;
+    ;
+  $('btnOrgApply').classList.toggle('hidden', !sec);
+  $('btnOrgApply').textContent = sec ? `Apply: copy ${plural(orgPendingCount(), 'song')}` : 'Apply';
   $('orgBatch').classList.remove('hidden');
 }
 function orgClear() {
   const ok = confirm('Clear your draft picks for this playlist? Spotify is not affected.'); pinViewport();
   if (!ok) return; LS.del(orgDraftKey(O.src.id)); orgRender(); toast('Draft cleared. Nothing in Spotify changed.');
+}
+
+// ---------- apply: copy drafted songs into playlists ----------
+const SWIPE_APPLY_BTNS = [$('btnApplyDone').onclick, $('btnApplyRetry').onclick]; // app.js wired these first
+const orgPendingCount = () => Object.values(orgDraft()).reduce((a, v) => a + v.length, 0);
+function orgApplyConfirm() {
+  const d = orgDraft(), dests = new Set(Object.values(d).flat()), n = orgPendingCount();
+  if (!n) return;
+  const ok = confirm(`Copy ${plural(n, 'song')} into ${plural(dests.size, 'playlist')}?\n\nNothing is removed from "${O.src.name}" or anywhere else.`);
+  pinViewport();
+  if (ok) orgApply();
+}
+async function orgApply() {
+  const src = O.src, d = orgDraft(), byTarget = new Map();
+  for (const [key, pids] of Object.entries(d)) {
+    const r = O.rows.find(x => x.key === key);
+    if (!r || r.kind !== 'track' || !r.uri) continue;
+    for (const pid of pids) { if (!byTarget.has(pid)) byTarget.set(pid, []); byTarget.get(pid).push(r.uri); }
+  }
+  $('orgBatch').classList.add('hidden');
+  show('apply');
+  $('apLog').innerHTML = ''; $('apIcon').className = 'logo spin'; $('apIcon').textContent = '↻';
+  $('apTitle').textContent = 'Copying songs…'; $('apMsg').textContent = 'Keep the app open until this finishes.';
+  $('btnApplyDone').classList.add('hidden'); $('btnApplyRetry').classList.add('hidden');
+  // The apply screen is shared with the swipe flow: point its buttons here, give them back on Done.
+  $('btnApplyRetry').onclick = orgApply;
+  $('btnApplyDone').onclick = () => { $('btnApplyDone').onclick = SWIPE_APPLY_BTNS[0]; $('btnApplyRetry').onclick = SWIPE_APPLY_BTNS[1]; orgOpen(src.id); };
+  let ok = 0, fail = 0;
+  for (const [pid, uris] of byTarget) {
+    try {
+      const r = await addVerified(pid, uris);   // re-reads the playlist, adds only missing songs, re-reads to verify
+      const dd = orgDraft();
+      for (const u of uris) {
+        if (r.verified.has(u)) { ok++; if (dd[u]) { dd[u] = dd[u].filter(x => x !== pid); if (!dd[u].length) delete dd[u]; } }
+        else fail++;
+      }
+      orgSaveDraft(dd);
+      orgIdx.delete(pid);
+      const missing = uris.length - uris.filter(u => r.verified.has(u)).length;
+      apLog(`"${orgName(pid)}": copied ${r.added}${r.already ? `, ${r.already} already there` : ''}${missing ? `, ${missing} NOT confirmed` : ''}.`);
+    } catch (e) { fail += uris.length; apLog(`"${orgName(pid)}": failed (${e.message}). Nothing was copied there that I could confirm.`); }
+  }
+  if (fail) {
+    $('apIcon').className = 'logo bad'; $('apIcon').textContent = '!';
+    $('apTitle').textContent = `${fail} ${fail === 1 ? 'copy' : 'copies'} didn't go through`;
+    $('apMsg').textContent = `${ok} confirmed. Unconfirmed songs stay in your draft. Trying again is safe: songs already there are skipped, never doubled.`;
+    $('btnApplyRetry').classList.remove('hidden');
+  } else {
+    $('apIcon').className = 'logo ok'; $('apIcon').textContent = '✓';
+    $('apTitle').textContent = `Copied ${plural(ok, 'song')}`;
+    $('apMsg').textContent = 'Every copy was checked in Spotify afterward. Nothing was removed.';
+  }
+  $('btnApplyDone').classList.remove('hidden');
 }
 
 // ---------- wiring ----------
@@ -285,6 +341,7 @@ $('btnOrgBack').onclick = () => { O = null; orgOpenPicker(); };
 $('btnOrgRefresh').onclick = () => O && orgOpen(O.src.id, true);
 $('btnOrgBatch').onclick = orgBatch;
 $('btnOrgClear').onclick = orgClear;
+$('btnOrgApply').onclick = orgApplyConfirm;
 $('btnOrgBatchClose').onclick = () => $('orgBatch').classList.add('hidden');
 $('orgSheet').onclick = e => { if (e.target.id === 'orgSheet') $('orgSheet').classList.add('hidden'); };
 $('orgBatch').onclick = e => { if (e.target.id === 'orgBatch') $('orgBatch').classList.add('hidden'); };
