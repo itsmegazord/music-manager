@@ -206,6 +206,35 @@ async function t6() {
       (left === 0 && srcCount > 1 ? 'NOTE: removing by URI removed ALL copies.' : ''));
   badge('b6', 'pass', 'pass');
 }
+// Diagnosis: did the earlier removal apply late, and does removal work without snapshot_id?
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function t9() {
+  const ids = LS.get('test_ids'); const tr = state.tracks.length ? state.tracks : (LS.get('tracks') || []);
+  if (!ids || tr.length < 3) throw new Error('Run tests 3 to 5 first.');
+  const countIn = async (pid, uri) => { const all = await getAllItems(pid); return { total: all.length, n: all.filter(e => entryTrack(e)?.uri === uri).length }; };
+  let s1 = await countIn(ids.source, tr[0].uri);
+  log(`T6b now: Source has ${s1.total} songs; song 1 appears ${s1.n}x (test 6 left it at 2x).`);
+  const uri = tr[2].uri;
+  let s3 = await countIn(ids.source, uri);
+  if (!s3.n) { log('T6b song 3 not in Source. Run test 5 again, then this test.'); badge('b9', 'warn', 'rerun 5'); return; }
+  // Safety rule: holding first, verify, then remove
+  let h = await countIn(ids.holding, uri);
+  if (!h.n) { await api('POST', `/playlists/${ids.holding}/items`, { uris: [uri] }); h = await countIn(ids.holding, uri); }
+  if (!h.n) { log('T6b STOP: song 3 not verified in Holding. Nothing removed.'); badge('b9', 'fail', 'failed safely'); return; }
+  log(`T6b song 3 verified in Holding. Source has song 3 ${s3.n}x. Removing WITHOUT snapshot_id...`);
+  const r = await api('DELETE', `/playlists/${ids.source}/items`, { items: [{ uri }] });
+  log(`T6b DELETE returned snapshot: ${!!(r && r.snapshot_id)}`);
+  let removed = false;
+  for (const wait of [0, 2000, 4000, 4000]) {
+    await sleep(wait);
+    const c = await countIn(ids.source, uri);
+    log(`T6b +${wait / 1000}s check: Source ${c.total} songs, song 3 ${c.n}x.`);
+    if (c.n === 0) { removed = true; break; }
+  }
+  badge('b9', removed ? 'pass' : 'fail', removed ? 'removed' : 'not removed');
+  if (!removed) log('T6b: removal did not take effect. Please also open MM Test Source in the Spotify app and count the songs.');
+}
+
 // Playback: Web Playback SDK
 function t7a() {
   $('t7a').disabled = true;
@@ -240,8 +269,9 @@ async function t8() {
   const tr = state.tracks.length ? state.tracks : (LS.get('tracks') || []);
   if (!tr[1]) throw new Error('Run test 3 first.');
   const devs = await api('GET', '/me/player/devices');
-  const phone = (devs.devices || []).find(d => d.is_active) || (devs.devices || []).find(d => d.type === 'Smartphone');
-  log(`T8 devices visible: ${(devs.devices || []).map(d => `${d.type}${d.is_active ? '*' : ''}`).join(', ') || 'none'}`);
+  const others = (devs.devices || []).filter(d => d.id !== state.deviceId && d.name !== 'Music Manager Test');
+  const phone = others.find(d => d.type === 'Smartphone') || others.find(d => d.is_active);
+  log(`T8 devices visible (excluding this page): ${others.map(d => `${d.type}${d.is_active ? '*' : ''}`).join(', ') || 'none'}`);
   if (!phone) { log('T8 no Spotify device found. Open the Spotify app, play anything, then retry.'); badge('b8', 'warn', 'open spotify'); return; }
   await api('PUT', `/me/player/play?device_id=${phone.id}`, { uris: [tr[1].uri] });
   log(`T8 sent "${tr[1].name}" to your ${phone.type}. Did it play?`);
@@ -265,7 +295,7 @@ function refreshUI() {
   $('btnLogout').classList.toggle('hidden', !loggedIn);
   $('clientId').classList.toggle('hidden', loggedIn);
   badge('b-setup', loggedIn ? 'pass' : '', loggedIn ? 'logged in' : 'needed');
-  ['t1', 't2', 't3', 't4', 't5', 't6', 't7a', 't8', 't8b'].forEach(id => $(id).disabled = !loggedIn);
+  ['t1', 't2', 't3', 't4', 't5', 't6', 't9', 't7a', 't8', 't8b'].forEach(id => $(id).disabled = !loggedIn);
   if (LS.get('tracks')) state.tracks = LS.get('tracks');
 }
 $('btnLogin').onclick = login;
@@ -273,7 +303,7 @@ $('btnLogout').onclick = () => { LS.del('token'); log('Logged out on this device
 $('t1').onclick = run('t1', t1); $('t2').onclick = run('t2', t2); $('t3').onclick = run('t3', t3);
 $('t4').onclick = run('t4', t4); $('t5').onclick = run('t5', t5); $('t6').onclick = run('t6', t6);
 $('t7a').onclick = t7a; $('t7b').onclick = run('t7b', t7b); $('t7c').onclick = run('t7c', t7c);
-$('t8').onclick = run('t8', t8); $('t8b').onclick = t8b;
+$('t8').onclick = run('t8', t8); $('t9').onclick = run('t9', t9); $('t8b').onclick = t8b;
 $('btnCopy').onclick = async () => {
   const text = header() + lines.join('\n');
   try { await navigator.clipboard.writeText(text); alert('Copied. Paste it to Claude.'); }
