@@ -1,5 +1,5 @@
-// Music Manager feasibility test. Plain JS, no dependencies, no server.
-// Tokens live only in this browser's localStorage and are never logged.
+// Music Manager v1: swipe-clean your own Spotify playlists.
+// Plain JS, no server. Tokens, settings and progress live only in this device's localStorage.
 
 const SCOPES = [
   'user-read-private', 'user-read-email',
@@ -8,33 +8,33 @@ const SCOPES = [
   'streaming', 'user-read-playback-state', 'user-modify-playback-state'
 ].join(' ');
 const API = 'https://api.spotify.com/v1';
+const HOLDING_NAME = 'Music Manager Holding';
 const REDIRECT_URI = location.origin + location.pathname.replace(/index\.html$/, '');
+
+const $ = id => document.getElementById(id);
 const LS = {
   get: k => { try { return JSON.parse(localStorage.getItem('mm_' + k)); } catch { return null; } },
-  set: (k, v) => { try { localStorage.setItem('mm_' + k, JSON.stringify(v)); } catch {} },
+  set: (k, v) => { try { localStorage.setItem('mm_' + k, JSON.stringify(v)); return true; } catch { toast('Storage full: progress may not save'); return false; } },
   del: k => { try { localStorage.removeItem('mm_' + k); } catch {} }
 };
-const $ = id => document.getElementById(id);
-const state = { me: null, tracks: [], deviceId: null, player: null };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtTime = ms => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const settings = Object.assign({ autoplay: true, start: 0.33 }, LS.get('settings') || {});
 
-// ---------- logging ----------
-const lines = [];
-function log(msg) {
-  const t = new Date().toLocaleTimeString();
-  lines.push(`[${t}] ${msg}`);
-  $('log').textContent = lines.join('\n');
-  $('log').scrollTop = 1e9;
+let toastTimer;
+function toast(msg, ms = 2800) {
+  const t = $('toast'); t.textContent = msg; t.classList.remove('hidden');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('hidden'), ms);
 }
-function badge(id, cls, text) { const b = $(id); b.className = 'badge ' + cls; b.textContent = text; }
-function header() {
-  return `Music Manager test | ${new Date().toISOString()}\nUA: ${navigator.userAgent}\nStandalone (home screen): ${!!(navigator.standalone || matchMedia('(display-mode: standalone)').matches)}\nRedirect: ${REDIRECT_URI}\n`;
+function show(view) {
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'v-' + view));
 }
 
-// ---------- PKCE auth ----------
+// ================= AUTH (PKCE) =================
 function randomString(len) {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-  const arr = crypto.getRandomValues(new Uint8Array(len));
-  return Array.from(arr, x => chars[x % chars.length]).join('');
+  return Array.from(crypto.getRandomValues(new Uint8Array(len)), x => chars[x % chars.length]).join('');
 }
 async function sha256b64url(str) {
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
@@ -42,272 +42,462 @@ async function sha256b64url(str) {
 }
 async function login() {
   const clientId = $('clientId').value.trim();
-  if (!clientId) { alert('Paste your Client ID first.'); return; }
+  if (!clientId) { toast('Paste your Spotify Client ID first'); return; }
   LS.set('client_id', clientId);
-  const verifier = randomString(64);
-  const st = randomString(16);
+  const verifier = randomString(64), st = randomString(16);
   LS.set('verifier', verifier); LS.set('state', st);
-  const params = new URLSearchParams({
-    response_type: 'code', client_id: clientId, scope: SCOPES,
-    code_challenge_method: 'S256', code_challenge: await sha256b64url(verifier),
-    redirect_uri: REDIRECT_URI, state: st
+  location.href = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({
+    response_type: 'code', client_id: clientId, scope: SCOPES, code_challenge_method: 'S256',
+    code_challenge: await sha256b64url(verifier), redirect_uri: REDIRECT_URI, state: st
   });
-  location.href = 'https://accounts.spotify.com/authorize?' + params;
 }
 async function tokenRequest(body) {
   const r = await fetch('https://accounts.spotify.com/api/token', {
-    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams(body)
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(body)
   });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(`Token error ${r.status}: ${j.error || ''} ${j.error_description || ''}`);
-  LS.set('token', {
-    access: j.access_token,
-    refresh: j.refresh_token || (LS.get('token') || {}).refresh,
-    expires: Date.now() + (j.expires_in - 60) * 1000
-  });
+  if (!r.ok) throw new Error(`Login error: ${j.error_description || j.error || r.status}`);
+  LS.set('token', { access: j.access_token, refresh: j.refresh_token || (LS.get('token') || {}).refresh,
+                    expires: Date.now() + (j.expires_in - 60) * 1000 });
 }
 async function handleRedirect() {
   const q = new URLSearchParams(location.search);
-  if (q.get('error')) { log('Login cancelled or failed: ' + q.get('error')); history.replaceState(null, '', REDIRECT_URI); return; }
-  const code = q.get('code');
-  if (!code) return;
+  if (!q.get('code') && !q.get('error')) return;
   history.replaceState(null, '', REDIRECT_URI);
-  if (q.get('state') !== LS.get('state')) { log('Login failed: state mismatch. Try again.'); return; }
+  if (q.get('error')) { toast('Login cancelled'); return; }
+  if (q.get('state') !== LS.get('state')) { toast('Login failed, please try again'); return; }
   try {
-    await tokenRequest({ grant_type: 'authorization_code', code, redirect_uri: REDIRECT_URI,
+    await tokenRequest({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: REDIRECT_URI,
                          client_id: LS.get('client_id'), code_verifier: LS.get('verifier') });
-    LS.del('verifier'); LS.del('state');
-    log('Login OK (PKCE, no client secret).');
-  } catch (e) { log('Login FAILED: ' + e.message); }
+  } catch (e) { toast(e.message, 5000); }
+  LS.del('verifier'); LS.del('state');
 }
+let refreshing = null;
 async function getToken() {
   const t = LS.get('token');
   if (!t) throw new Error('Not logged in');
   if (Date.now() < t.expires) return t.access;
-  log('Access token expired, refreshing...');
-  await tokenRequest({ grant_type: 'refresh_token', refresh_token: t.refresh, client_id: LS.get('client_id') });
-  log('Token refresh OK.');
+  if (!refreshing) refreshing = tokenRequest({ grant_type: 'refresh_token', refresh_token: t.refresh, client_id: LS.get('client_id') })
+    .finally(() => { refreshing = null; });
+  try { await refreshing; } catch (e) { LS.del('token'); show('login'); throw e; }
   return LS.get('token').access;
 }
 
-// ---------- API helper ----------
-async function api(method, path, body, retried) {
-  const r = await fetch(path.startsWith('http') ? path : API + path, {
-    method, headers: { Authorization: 'Bearer ' + await getToken(), 'Content-Type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined
-  });
-  if (r.status === 401 && !retried) { const t = LS.get('token'); t.expires = 0; LS.set('token', t); return api(method, path, body, true); }
-  if (r.status === 429) throw new Error(`429 rate limited, retry after ${r.headers.get('Retry-After')}s`);
+// ================= API =================
+async function api(method, path, body, attempt = 0) {
+  let r;
+  try {
+    r = await fetch(path.startsWith('http') ? path : API + path, {
+      method, headers: { Authorization: 'Bearer ' + await getToken(), 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined
+    });
+  } catch (e) {
+    if (attempt < 3) { await sleep(1000 * (attempt + 1)); return api(method, path, body, attempt + 1); }
+    throw new Error('Network error. Check your connection.');
+  }
+  if (r.status === 401 && attempt === 0) { const t = LS.get('token'); if (t) { t.expires = 0; LS.set('token', t); } return api(method, path, body, 1); }
+  if ((r.status === 429 || r.status >= 500) && attempt < 4) {
+    const wait = Math.min(30, Number(r.headers.get('Retry-After')) || 2 ** attempt) * 1000;
+    await sleep(wait); return api(method, path, body, attempt + 1);
+  }
   const text = await r.text();
   let j = null; try { j = text ? JSON.parse(text) : null; } catch {}
-  if (!r.ok) throw new Error(`${method} ${path.split('?')[0]} -> ${r.status} ${(j && j.error && j.error.message) || text.slice(0, 120)}`);
+  if (!r.ok) { const err = new Error((j && j.error && j.error.message) || `Spotify error ${r.status}`); err.status = r.status; throw err; }
   return j;
 }
-async function getAllItems(playlistId, max = 200) {
-  const out = []; let url = `/playlists/${playlistId}/items?limit=50`;
-  while (url && out.length < max) {
-    const j = await api('GET', url);
-    out.push(...j.items);
-    url = j.next;
-  }
+async function pageAll(url) {
+  const out = [];
+  while (url) { const j = await api('GET', url); out.push(...(j.items || []).filter(Boolean)); url = j.next; }
   return out;
 }
-const entryTrack = e => e.item || e.track; // `item` is current; `track` deprecated
-const run = (id, fn) => async () => {
-  const btn = $(id); btn.disabled = true;
-  try { await fn(); } catch (e) { log('ERROR: ' + e.message); badge('b' + id.replace(/\D/g, '').slice(0, 1), 'fail', 'failed'); }
-  btn.disabled = false;
-};
-
-// ---------- Tests ----------
-async function t1() {
-  const me = await api('GET', '/me');
-  state.me = me;
-  log(`T1 account: id=${me.id}, product=${me.product}, country=${me.country}`);
-  if (me.product === 'premium') badge('b1', 'pass', 'pass'); else badge('b1', 'warn', 'not premium');
+const entryTrack = e => e && (e.item || e.track);
+async function playlistUriCounts(pid) {
+  const counts = new Map();
+  for (const e of await pageAll(`/playlists/${pid}/items?limit=50`)) {
+    const t = entryTrack(e); if (t && t.uri) counts.set(t.uri, (counts.get(t.uri) || 0) + 1);
+  }
+  return counts;
 }
-async function t2() {
-  if (!state.me) await t1();
-  let url = '/me/playlists?limit=50', all = [];
-  while (url) { const j = await api('GET', url); all.push(...j.items.filter(Boolean)); url = j.next; }
-  const owned = all.filter(p => p.owner && p.owner.id === state.me.id && !p.name.startsWith('MM Test'));
-  log(`T2 playlists: ${all.length} total in library, ${owned.length} owned by you.`);
-  const sel = $('plSelect'); sel.innerHTML = '';
-  owned.forEach(p => {
-    const n = (p.items || p.tracks || {}).total;
-    const o = document.createElement('option'); o.value = p.id; o.textContent = `${p.name}${n != null ? ` (${n})` : ''}`;
-    sel.appendChild(o);
+
+// ================= PLAYLIST PICKER =================
+let me = null;
+async function loadPicker() {
+  show('picker');
+  $('plList').innerHTML = '<p class="dim pad">Loading…</p>';
+  try {
+    me = me || await api('GET', '/me');
+    const all = await pageAll('/me/playlists?limit=50');
+    const owned = all.filter(p => p.owner && p.owner.id === me.id && p.name !== HOLDING_NAME && !p.name.startsWith('MM Test'));
+    if (!owned.length) { $('plList').innerHTML = '<p class="dim pad">No playlists you own were found.</p>'; return; }
+    $('plList').innerHTML = owned.map(p => {
+      const s = LS.get('session_' + p.id);
+      const n = (p.items || p.tracks || {}).total;
+      const img = (p.images || [])[0]?.url;
+      let tag = '';
+      if (s) {
+        const done = s.tracks.filter(t => s.decisions[t.uri] && s.decisions[t.uri] !== 'skip').length;
+        tag = `<span class="tag">${done}/${s.tracks.length}</span>`;
+      }
+      return `<div class="item" data-id="${esc(p.id)}" data-name="${esc(p.name)}">
+        ${img ? `<img src="${esc(img)}" alt="" loading="lazy">` : '<div class="ph"></div>'}
+        <div class="meta"><div class="t ellipsis">${esc(p.name)}</div><div class="s">${n != null ? n + ' songs' : ''}</div></div>${tag}</div>`;
+    }).join('');
+    $('plList').querySelectorAll('.item').forEach(el => el.onclick = () => openSession(el.dataset.id, el.dataset.name));
+  } catch (e) { $('plList').innerHTML = `<p class="dim pad">Couldn't load playlists: ${esc(e.message)}</p>`; }
+}
+
+// ================= SESSION =================
+// session = { pid, name, tracks:[{uri,id,name,artist,album,year,art,dur,added,copies}], index,
+//             decisions:{uri:'keep'|'remove'|'skip'}, history:[uri], applied:{uri:true} }
+let S = null;
+const save = () => S && LS.set('session_' + S.pid, S);
+
+async function openSession(pid, name) {
+  S = LS.get('session_' + pid);
+  if (!S) {
+    show('swipe'); $('swTitle').textContent = name; $('swProgress').textContent = 'Loading songs…';
+    $('stack').innerHTML = '<div class="empty">Loading songs…</div>';
+    try {
+      const entries = await pageAll(`/playlists/${pid}/items?limit=50`);
+      const byUri = new Map(); let skippedLocal = 0;
+      for (const e of entries) {
+        const t = entryTrack(e);
+        if (!t || t.type !== 'track' || e.is_local || !t.uri || t.uri.startsWith('spotify:local')) { skippedLocal++; continue; }
+        if (byUri.has(t.uri)) { byUri.get(t.uri).copies++; continue; }
+        const imgs = (t.album && t.album.images) || [];
+        byUri.set(t.uri, {
+          uri: t.uri, id: t.id, name: t.name, artist: (t.artists || []).map(a => a.name).join(', '),
+          album: t.album?.name || '', year: (t.album?.release_date || '').slice(0, 4),
+          art: (imgs.find(i => i.width && i.width <= 320) || imgs[0] || {}).url || '',
+          artBig: (imgs[0] || {}).url || '', dur: t.duration_ms || 0, added: e.added_at || null, copies: 1
+        });
+      }
+      S = { pid, name, tracks: [...byUri.values()], index: 0, decisions: {}, history: [], applied: {}, created: Date.now() };
+      save();
+      if (skippedLocal) toast(`${skippedLocal} local files or episodes were left out`);
+    } catch (e) { toast("Couldn't load songs: " + e.message, 5000); loadPicker(); return; }
+  }
+  S.name = name || S.name;
+  show('swipe');
+  renderCards();
+}
+
+function remaining() { return S.tracks.length - S.index; }
+function counts() {
+  let keep = 0, remove = 0, skip = 0, pending = 0;
+  for (const t of S.tracks) {
+    const d = S.decisions[t.uri];
+    if (d === 'keep') keep++; else if (d === 'skip') skip++;
+    else if (d === 'remove') { remove++; if (!S.applied[t.uri]) pending++; }
+  }
+  return { keep, remove, skip, pending };
+}
+function updateHeader() {
+  const c = counts();
+  $('swTitle').textContent = S.name;
+  $('swProgress').textContent = `${Math.min(S.index + 1, S.tracks.length)} of ${S.tracks.length} · ${c.pending} to remove`;
+  $('swBar').style.width = (S.tracks.length ? (S.index / S.tracks.length) * 100 : 0) + '%';
+  $('btnReview').textContent = c.pending ? `Review (${c.pending})` : 'Review';
+  $('btnUndo').disabled = !S.history.length;
+}
+
+function cardHTML(t, cls) {
+  const facts = [];
+  if (t.year) facts.push(esc(t.year));
+  if (t.dur) facts.push(fmtTime(t.dur));
+  if (t.added) facts.push('Added ' + new Date(t.added).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }));
+  const dup = t.copies > 1 ? `<span class="warn">In playlist ${t.copies}×</span>` : '';
+  return `<div class="card ${cls}" data-uri="${esc(t.uri)}">
+    <div class="art" style="background-image:url('${esc(t.artBig || t.art)}')">
+      <div class="stamp keep">KEEP</div><div class="stamp remove">REMOVE</div><div class="stamp skip">SKIP</div>
+    </div>
+    <div class="info">
+      <div class="title">${esc(t.name)}</div>
+      <div class="artist ellipsis">${esc(t.artist)}${t.album ? ' · ' + esc(t.album) : ''}</div>
+      <div class="facts">${facts.map(f => `<span>${f}</span>`).join('')}${dup}</div>
+    </div></div>`;
+}
+
+function renderCards() {
+  updateHeader();
+  const stack = $('stack');
+  if (S.index >= S.tracks.length) {
+    const c = counts();
+    stack.innerHTML = `<div class="empty"><div><div style="font-size:44px">✓</div><h2>All done</h2>
+      <p>${c.keep} kept · ${c.pending} to remove · ${c.skip} skipped</p>
+      ${c.pending ? '<button class="primary" id="btnEndReview">Review changes</button>' : ''}
+      ${c.skip ? '<p><button id="btnRedoSkips">Go through skipped songs</button></p>' : ''}
+      <p><button id="btnStartOver">Start over</button></p></div></div>`;
+    $('btnEndReview') && ($('btnEndReview').onclick = openReview);
+    $('btnRedoSkips') && ($('btnRedoSkips').onclick = redoSkips);
+    $('btnStartOver').onclick = startOver;
+    pause();
+    return;
+  }
+  const cur = S.tracks[S.index], next = S.tracks[S.index + 1];
+  stack.innerHTML = (next ? cardHTML(next, 'next') : '') + cardHTML(cur, 'top');
+  attachSwipe(stack.querySelector('.card.top'));
+  if (playerReady && settings.autoplay && userStartedPlayback) playCurrent();
+  else setPlayIcon(false);
+}
+
+function decide(kind) {
+  if (!S || S.index >= S.tracks.length) return;
+  const t = S.tracks[S.index];
+  S.decisions[t.uri] = kind;
+  S.history.push(t.uri);
+  if (S.history.length > 200) S.history.shift();
+  S.index++;
+  save();
+}
+function animateOut(card, kind) {
+  const dx = kind === 'keep' ? 1 : kind === 'remove' ? -1 : 0;
+  card.style.transition = 'transform .28s ease-out, opacity .28s';
+  card.style.transform = kind === 'skip' ? 'translateY(-120%)' : `translateX(${dx * 140}%) rotate(${dx * 22}deg)`;
+  card.style.opacity = '0';
+  const stamp = card.querySelector('.stamp.' + kind); if (stamp) stamp.style.opacity = 1;
+}
+let busy = false;
+function act(kind) {
+  if (busy || !S || S.index >= S.tracks.length) return;
+  busy = true;
+  const card = $('stack').querySelector('.card.top');
+  if (card) animateOut(card, kind);
+  setTimeout(() => { decide(kind); renderCards(); busy = false; }, card ? 260 : 0);
+}
+function undo() {
+  if (!S || !S.history.length || busy) return;
+  const uri = S.history.pop();
+  if (S.applied[uri]) { toast('That song was already moved. Add it back from Music Manager Holding in Spotify.', 4500); S.history.push(uri); return; }
+  delete S.decisions[uri];
+  const i = S.tracks.findIndex(t => t.uri === uri);
+  if (i >= 0) S.index = i;
+  save(); renderCards();
+}
+function redoSkips() {
+  const i = S.tracks.findIndex(t => S.decisions[t.uri] === 'skip');
+  if (i < 0) return;
+  S.tracks.forEach(t => { if (S.decisions[t.uri] === 'skip') delete S.decisions[t.uri]; });
+  // move undecided songs to the front of the remaining queue by re-ordering: decided first, then undecided
+  const decided = S.tracks.filter(t => S.decisions[t.uri]);
+  const undecided = S.tracks.filter(t => !S.decisions[t.uri]);
+  S.tracks = decided.concat(undecided); S.index = decided.length; S.history = [];
+  save(); renderCards();
+}
+function startOver() {
+  if (counts().pending && !confirm('Discard your unapplied decisions for this playlist?')) return;
+  LS.del('session_' + S.pid);
+  const { pid, name } = S; S = null; openSession(pid, name);
+}
+
+// ---------- swipe gesture ----------
+function attachSwipe(card) {
+  if (!card) return;
+  let sx = 0, sy = 0, dx = 0, dy = 0, dragging = false;
+  const kStamp = card.querySelector('.stamp.keep'), rStamp = card.querySelector('.stamp.remove'), sStamp = card.querySelector('.stamp.skip');
+  card.addEventListener('pointerdown', e => { if (busy) return; dragging = true; sx = e.clientX; sy = e.clientY; dx = dy = 0; card.setPointerCapture(e.pointerId); card.style.transition = 'none'; });
+  card.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    dx = e.clientX - sx; dy = e.clientY - sy;
+    card.style.transform = `translate(${dx}px, ${Math.min(dy, 0) * 0.6}px) rotate(${dx / 18}deg)`;
+    kStamp.style.opacity = Math.max(0, Math.min(1, dx / 90));
+    rStamp.style.opacity = Math.max(0, Math.min(1, -dx / 90));
+    sStamp.style.opacity = Math.abs(dx) < 50 ? Math.max(0, Math.min(1, -dy / 110)) : 0;
   });
-  const saved = LS.get('source_pick'); if (saved && owned.some(p => p.id === saved)) sel.value = saved;
-  sel.classList.remove('hidden');
-  sel.onchange = () => LS.set('source_pick', sel.value);
-  badge('b2', owned.length ? 'pass' : 'warn', owned.length ? 'pass' : 'none owned');
-}
-async function t3() {
-  const id = $('plSelect').value; if (!id) throw new Error('Run test 2 and pick a playlist first.');
-  LS.set('source_pick', id);
-  const entries = await getAllItems(id, 50);
-  const usable = entries.map(entryTrack).filter(t => t && t.type === 'track' && !t.is_local && t.uri && !t.uri.startsWith('spotify:local'));
-  state.tracks = usable.slice(0, 3).map(t => ({ uri: t.uri, id: t.id, name: t.name,
-    artist: (t.artists || []).map(a => a.name).join(', '), art: ((t.album || {}).images || []).slice(-1)[0]?.url }));
-  LS.set('tracks', state.tracks);
-  const shapeKey = entries[0] ? (entries[0].item ? 'item' : entries[0].track ? 'track' : 'unknown') : 'empty';
-  log(`T3 read: GET /items returned ${entries.length} entries (field: ${shapeKey}); ${usable.length} usable songs.`);
-  $('trackList').innerHTML = state.tracks.map((t, i) =>
-    `<div class="row">${t.art ? `<img src="${t.art}" alt="">` : ''}<div>${i + 1}. ${esc(t.name)}<br><span class="a">${esc(t.artist)}</span></div></div>`).join('');
-  badge('b3', state.tracks.length >= 3 ? 'pass' : 'warn', state.tracks.length >= 3 ? 'pass' : 'need 3 songs');
-}
-async function t4() {
-  let ids = LS.get('test_ids') || {};
-  for (const [key, name] of [['source', 'MM Test Source'], ['holding', 'MM Test Holding']]) {
-    if (ids[key]) {
-      try { await api('GET', `/playlists/${ids[key]}?fields=id,name`); log(`T4 reusing existing "${name}".`); continue; }
-      catch { log(`T4 saved "${name}" not found, creating a new one.`); }
-    }
-    const p = await api('POST', '/me/playlists', { name, public: false, description: 'Disposable test playlist for Music Manager. Safe to delete.' });
-    ids[key] = p.id; LS.set('test_ids', ids);
-    log(`T4 created "${name}" (private).`);
-  }
-  badge('b4', 'pass', 'pass');
-}
-async function t5() {
-  const ids = LS.get('test_ids'); const tr = state.tracks.length ? state.tracks : (LS.get('tracks') || []);
-  if (!ids || tr.length < 3) throw new Error('Run tests 3 and 4 first.');
-  const before = (await getAllItems(ids.source)).length;
-  const uris = [tr[0].uri, tr[1].uri, tr[2].uri, tr[0].uri];
-  const r = await api('POST', `/playlists/${ids.source}/items`, { uris });
-  const after = await getAllItems(ids.source);
-  const dupCount = after.filter(e => entryTrack(e)?.uri === tr[0].uri).length;
-  log(`T5 add: POST /items OK (snapshot received: ${!!(r && r.snapshot_id)}). Source went ${before} -> ${after.length} songs; song 1 appears ${dupCount}x.`);
-  badge('b5', after.length - before === 4 ? 'pass' : 'warn', after.length - before === 4 ? 'pass' : 'check log');
-}
-async function t6() {
-  const ids = LS.get('test_ids'); const tr = state.tracks.length ? state.tracks : (LS.get('tracks') || []);
-  if (!ids || !tr.length) throw new Error('Run tests 3 to 5 first.');
-  const uri = tr[0].uri;
-  const srcBefore = await getAllItems(ids.source);
-  const srcCount = srcBefore.filter(e => entryTrack(e)?.uri === uri).length;
-  if (!srcCount) throw new Error('Song 1 is not in MM Test Source. Run test 5 again.');
-  // Step 1: add to holding only if not already there (duplicate protection)
-  let hold = await getAllItems(ids.holding);
-  if (hold.some(e => entryTrack(e)?.uri === uri)) log('T6 song 1 already in Holding, not adding again (duplicate protection).');
-  else { await api('POST', `/playlists/${ids.holding}/items`, { uris: [uri] }); log('T6 added song 1 to Holding.'); }
-  // Step 2: verify
-  hold = await getAllItems(ids.holding);
-  if (!hold.some(e => entryTrack(e)?.uri === uri)) { log('T6 STOP: song 1 not found in Holding after adding. Nothing removed.'); badge('b6', 'fail', 'failed safely'); return; }
-  log('T6 verified song 1 is in Holding.');
-  // Step 3: remove from source
-  const snap = await api('GET', `/playlists/${ids.source}?fields=snapshot_id`);
-  await api('DELETE', `/playlists/${ids.source}/items`, { items: [{ uri }], snapshot_id: snap.snapshot_id });
-  const srcAfter = await getAllItems(ids.source);
-  const left = srcAfter.filter(e => entryTrack(e)?.uri === uri).length;
-  log(`T6 remove: DELETE /items OK. Song 1 in Source: ${srcCount} -> ${left}. Source total ${srcBefore.length} -> ${srcAfter.length}. ` +
-      (left === 0 && srcCount > 1 ? 'NOTE: removing by URI removed ALL copies.' : ''));
-  badge('b6', 'pass', 'pass');
-}
-// Diagnosis: did the earlier removal apply late, and does removal work without snapshot_id?
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-async function t9() {
-  const ids = LS.get('test_ids'); const tr = state.tracks.length ? state.tracks : (LS.get('tracks') || []);
-  if (!ids || tr.length < 3) throw new Error('Run tests 3 to 5 first.');
-  const countIn = async (pid, uri) => { const all = await getAllItems(pid); return { total: all.length, n: all.filter(e => entryTrack(e)?.uri === uri).length }; };
-  let s1 = await countIn(ids.source, tr[0].uri);
-  log(`T6b now: Source has ${s1.total} songs; song 1 appears ${s1.n}x (test 6 left it at 2x).`);
-  const uri = tr[2].uri;
-  let s3 = await countIn(ids.source, uri);
-  if (!s3.n) { log('T6b song 3 not in Source. Run test 5 again, then this test.'); badge('b9', 'warn', 'rerun 5'); return; }
-  // Safety rule: holding first, verify, then remove
-  let h = await countIn(ids.holding, uri);
-  if (!h.n) { await api('POST', `/playlists/${ids.holding}/items`, { uris: [uri] }); h = await countIn(ids.holding, uri); }
-  if (!h.n) { log('T6b STOP: song 3 not verified in Holding. Nothing removed.'); badge('b9', 'fail', 'failed safely'); return; }
-  log(`T6b song 3 verified in Holding. Source has song 3 ${s3.n}x. Removing WITHOUT snapshot_id...`);
-  const r = await api('DELETE', `/playlists/${ids.source}/items`, { items: [{ uri }] });
-  log(`T6b DELETE returned snapshot: ${!!(r && r.snapshot_id)}`);
-  let removed = false;
-  for (const wait of [0, 2000, 4000, 4000]) {
-    await sleep(wait);
-    const c = await countIn(ids.source, uri);
-    log(`T6b +${wait / 1000}s check: Source ${c.total} songs, song 3 ${c.n}x.`);
-    if (c.n === 0) { removed = true; break; }
-  }
-  badge('b9', removed ? 'pass' : 'fail', removed ? 'removed' : 'not removed');
-  if (!removed) log('T6b: removal did not take effect. Please also open MM Test Source in the Spotify app and count the songs.');
-}
-
-// Playback: Web Playback SDK
-function t7a() {
-  $('t7a').disabled = true;
-  log('T7 loading Web Playback SDK...');
-  window.onSpotifyWebPlaybackSDKReady = () => {
-    const player = new Spotify.Player({ name: 'Music Manager Test', getOAuthToken: cb => getToken().then(cb).catch(e => log('T7 token: ' + e.message)), volume: 0.8 });
-    state.player = player;
-    player.addListener('ready', ({ device_id }) => { state.deviceId = device_id; log('T7 player ready (device registered).'); badge('b7', 'warn', 'ready, tap play'); $('t7b').disabled = false; $('t7c').disabled = false; });
-    player.addListener('not_ready', () => log('T7 player went offline.'));
-    player.addListener('initialization_error', ({ message }) => { log('T7 initialization_error: ' + message); badge('b7', 'fail', 'init error'); });
-    player.addListener('authentication_error', ({ message }) => { log('T7 authentication_error: ' + message); badge('b7', 'fail', 'auth error'); });
-    player.addListener('account_error', ({ message }) => { log('T7 account_error: ' + message); badge('b7', 'fail', 'account error'); });
-    player.addListener('playback_error', ({ message }) => log('T7 playback_error: ' + message));
-    player.addListener('autoplay_failed', () => log('T7 autoplay_failed: browser blocked audio, tap Pause/resume.'));
-    player.addListener('player_state_changed', s => { if (s) log(`T7 state: ${s.paused ? 'paused' : 'playing'} "${s.track_window.current_track?.name}" at ${Math.round(s.position / 1000)}s`); });
-    player.connect().then(ok => log('T7 connect() returned ' + ok));
+  const end = () => {
+    if (!dragging) return; dragging = false;
+    const w = card.offsetWidth;
+    if (dx > w * 0.28) return act('keep');
+    if (dx < -w * 0.28) return act('remove');
+    if (dy < -140 && Math.abs(dx) < 60) return act('skip');
+    card.style.transition = 'transform .25s'; card.style.transform = '';
+    [kStamp, rStamp, sStamp].forEach(s => s.style.opacity = 0);
   };
-  const s = document.createElement('script'); s.src = 'https://sdk.scdn.co/spotify-player.js';
-  s.onerror = () => { log('T7 could not load SDK script.'); badge('b7', 'fail', 'load error'); };
-  document.body.appendChild(s);
-}
-async function t7b() {
-  const tr = state.tracks.length ? state.tracks : (LS.get('tracks') || []);
-  if (!tr[1]) throw new Error('Run test 3 first.');
-  if (state.player.activateElement) await state.player.activateElement(); // required on iOS: unlock audio from a tap
-  await api('PUT', `/me/player/play?device_id=${state.deviceId}`, { uris: [tr[1].uri] });
-  log(`T7 play request sent for "${tr[1].name}". Do you hear it? If not, tap Pause/resume once.`);
-  badge('b7', 'warn', 'listen');
-}
-async function t7c() { if (state.player.activateElement) await state.player.activateElement(); await state.player.togglePlay(); log('T7 toggled play/pause.'); }
-async function t8() {
-  const tr = state.tracks.length ? state.tracks : (LS.get('tracks') || []);
-  if (!tr[1]) throw new Error('Run test 3 first.');
-  const devs = await api('GET', '/me/player/devices');
-  const others = (devs.devices || []).filter(d => d.id !== state.deviceId && d.name !== 'Music Manager Test');
-  const phone = others.find(d => d.type === 'Smartphone') || others.find(d => d.is_active);
-  log(`T8 devices visible (excluding this page): ${others.map(d => `${d.type}${d.is_active ? '*' : ''}`).join(', ') || 'none'}`);
-  if (!phone) { log('T8 no Spotify device found. Open the Spotify app, play anything, then retry.'); badge('b8', 'warn', 'open spotify'); return; }
-  await api('PUT', `/me/player/play?device_id=${phone.id}`, { uris: [tr[1].uri] });
-  log(`T8 sent "${tr[1].name}" to your ${phone.type}. Did it play?`);
-  badge('b8', 'warn', 'listen');
-}
-function t8b() {
-  const tr = state.tracks.length ? state.tracks : (LS.get('tracks') || []);
-  if (!tr[1]) { log('Run test 3 first.'); return; }
-  log('T8 opened song link in Spotify.');
-  location.href = 'https://open.spotify.com/track/' + tr[1].id;
+  card.addEventListener('pointerup', end); card.addEventListener('pointercancel', end);
 }
 
-function esc(s) { return String(s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
-
-// ---------- wiring ----------
-function refreshUI() {
-  const loggedIn = !!LS.get('token');
-  $('redirect').textContent = REDIRECT_URI;
-  $('clientId').value = LS.get('client_id') || '';
-  $('btnLogin').classList.toggle('hidden', loggedIn);
-  $('btnLogout').classList.toggle('hidden', !loggedIn);
-  $('clientId').classList.toggle('hidden', loggedIn);
-  badge('b-setup', loggedIn ? 'pass' : '', loggedIn ? 'logged in' : 'needed');
-  ['t1', 't2', 't3', 't4', 't5', 't6', 't9', 't7a', 't8', 't8b'].forEach(id => $(id).disabled = !loggedIn);
-  if (LS.get('tracks')) state.tracks = LS.get('tracks');
+// ================= PLAYBACK (Web Playback SDK) =================
+let player = null, deviceId = null, playerReady = false, userStartedPlayback = false, playing = false, lastState = null, sdkLoading = null;
+function setPlayIcon(p) { playing = p; $('btnPlay').textContent = p ? '❚❚' : '▶'; }
+function initPlayer() {
+  if (sdkLoading) return sdkLoading;
+  sdkLoading = new Promise((resolve, reject) => {
+    window.onSpotifyWebPlaybackSDKReady = () => {
+      player = new Spotify.Player({ name: 'Music Manager', volume: 0.9,
+        getOAuthToken: cb => getToken().then(cb).catch(() => toast('Please log in again')) });
+      player.addListener('ready', ({ device_id }) => { deviceId = device_id; playerReady = true; resolve(); });
+      player.addListener('not_ready', () => { playerReady = false; });
+      player.addListener('initialization_error', ({ message }) => reject(new Error(message)));
+      player.addListener('authentication_error', () => reject(new Error('Spotify login expired. Log out and back in.')));
+      player.addListener('account_error', () => reject(new Error('Playback needs Spotify Premium.')));
+      player.addListener('playback_error', ({ message }) => toast('Playback: ' + message));
+      player.addListener('autoplay_failed', () => { setPlayIcon(false); toast('Tap ▶ to start audio'); });
+      player.addListener('player_state_changed', s => { lastState = s; if (s) setPlayIcon(!s.paused); });
+      player.connect();
+    };
+    const sc = document.createElement('script'); sc.src = 'https://sdk.scdn.co/spotify-player.js';
+    sc.onerror = () => reject(new Error("Couldn't load the Spotify player"));
+    document.body.appendChild(sc);
+    setTimeout(() => reject(new Error('Player took too long to start')), 15000);
+  }).catch(e => { sdkLoading = null; throw e; });
+  return sdkLoading;
 }
+async function playCurrent() {
+  const t = S && S.tracks[S.index]; if (!t || !deviceId) return;
+  const pos = settings.start > 0 && t.dur > 60000 ? Math.floor(t.dur * settings.start) : 0;
+  try {
+    await api('PUT', `/me/player/play?device_id=${deviceId}`, { uris: [t.uri], position_ms: pos });
+    setPlayIcon(true);
+  } catch (e) { setPlayIcon(false); toast("Couldn't play: " + e.message); }
+}
+async function onPlayTap() {
+  try {
+    if (!playerReady) { $('ptime').textContent = 'Starting player…'; await initPlayer(); }
+    if (player.activateElement) await player.activateElement(); // iOS: unlock audio from this tap
+    const curUri = S && S.tracks[S.index]?.uri;
+    const loaded = lastState && lastState.track_window?.current_track?.uri === curUri;
+    if (!userStartedPlayback || !loaded) { userStartedPlayback = true; await playCurrent(); }
+    else await player.togglePlay();
+  } catch (e) { $('ptime').textContent = ''; toast(e.message, 4500); }
+}
+async function seekBy(ms) {
+  if (!player || !lastState) return;
+  const s = await player.getCurrentState(); if (!s) return;
+  await player.seek(Math.max(0, Math.min(s.duration - 1000, s.position + ms)));
+}
+function pause() { if (player && playing) player.pause().catch(() => {}); }
+setInterval(async () => {
+  if (!player || !playerReady || !$('v-swipe').classList.contains('active')) return;
+  const s = await player.getCurrentState().catch(() => null);
+  if (s && s.track_window?.current_track) $('ptime').textContent = `${fmtTime(s.position)} / ${fmtTime(s.duration)}`;
+}, 1000);
+
+// ================= REVIEW + APPLY =================
+function openReview() {
+  pause();
+  const list = S.tracks.filter(t => S.decisions[t.uri] === 'remove' && !S.applied[t.uri]);
+  $('rvName').textContent = S.name;
+  $('rvSub').textContent = `${list.length} song${list.length === 1 ? '' : 's'} to move`;
+  $('rvList').innerHTML = list.length ? list.map(t => `<div class="item" data-uri="${esc(t.uri)}">
+      ${t.art ? `<img src="${esc(t.art)}" alt="" loading="lazy">` : '<div class="ph"></div>'}
+      <div class="meta"><div class="t ellipsis">${esc(t.name)}</div><div class="s ellipsis">${esc(t.artist)}${t.copies > 1 ? ` · ${t.copies} copies` : ''}</div></div></div>`).join('')
+    : '<p class="dim pad">Nothing to remove yet. Swipe left on songs you don\'t want.</p>';
+  $('rvList').querySelectorAll('.item').forEach(el => el.onclick = () => {
+    const kept = el.classList.toggle('kept');
+    S.decisions[el.dataset.uri] = kept ? 'keep' : 'remove'; save();
+    const n = $('rvList').querySelectorAll('.item:not(.kept)').length;
+    $('rvSub').textContent = `${n} song${n === 1 ? '' : 's'} to move`;
+    $('btnApply').disabled = !n; $('btnApply').textContent = `Move ${n} song${n === 1 ? '' : 's'}`;
+  });
+  $('btnApply').disabled = !list.length;
+  $('btnApply').textContent = `Move ${list.length} song${list.length === 1 ? '' : 's'}`;
+  show('review');
+}
+
+function apLog(msg) { const d = document.createElement('div'); d.textContent = msg; $('apLog').appendChild(d); $('apLog').scrollTop = 1e9; }
+async function getHoldingId() {
+  let id = LS.get('holding_id');
+  if (id) {
+    try { const p = await api('GET', `/playlists/${id}?fields=id,owner(id)`); if (p && p.id) return id; } catch {}
+  }
+  me = me || await api('GET', '/me');
+  const all = await pageAll('/me/playlists?limit=50');
+  const found = all.find(p => p.name === HOLDING_NAME && p.owner?.id === me.id);
+  if (found) { LS.set('holding_id', found.id); return found.id; }
+  const created = await api('POST', '/me/playlists', { name: HOLDING_NAME, public: false,
+    description: 'Songs removed with Music Manager. Re-add any you want to keep.' });
+  apLog('Created private playlist "' + HOLDING_NAME + '".');
+  LS.set('holding_id', created.id);
+  return created.id;
+}
+const chunks = (arr, n) => Array.from({ length: Math.ceil(arr.length / n) }, (_, i) => arr.slice(i * n, i * n + n));
+
+async function applyChanges() {
+  const uris = S.tracks.filter(t => S.decisions[t.uri] === 'remove' && !S.applied[t.uri]).map(t => t.uri);
+  if (!uris.length) return;
+  show('apply');
+  $('apLog').innerHTML = ''; $('apIcon').className = 'logo spin'; $('apIcon').textContent = '↻';
+  $('apTitle').textContent = 'Moving songs…'; $('apMsg').textContent = "Keep the app open until this finishes.";
+  $('btnApplyDone').classList.add('hidden'); $('btnApplyRetry').classList.add('hidden');
+  let moved = 0;
+  try {
+    // 1. Holding playlist
+    const hid = await getHoldingId();
+    // 2. Add to holding, skipping songs already there (duplicate protection)
+    let hold = await playlistUriCounts(hid);
+    const toAdd = uris.filter(u => !hold.has(u));
+    for (const c of chunks(toAdd, 100)) await api('POST', `/playlists/${hid}/items`, { uris: c });
+    apLog(`Added ${toAdd.length} song(s) to Holding${uris.length - toAdd.length ? ` (${uris.length - toAdd.length} already there)` : ''}.`);
+    // 3. Verify every song is in holding before touching the source
+    hold = await playlistUriCounts(hid);
+    const verified = uris.filter(u => hold.has(u));
+    const missing = uris.filter(u => !hold.has(u));
+    apLog(`Verified ${verified.length} of ${uris.length} in Holding.`);
+    if (missing.length) apLog(`${missing.length} could not be verified and will NOT be removed.`);
+    // 4. Remove verified songs from source (no snapshot_id: with it, Spotify silently ignored removals in testing)
+    let src = await playlistUriCounts(S.pid);
+    let targets = verified.filter(u => src.has(u));
+    const alreadyGone = verified.filter(u => !src.has(u));
+    for (let pass = 0; pass < 4 && targets.length; pass++) {
+      for (const c of chunks(targets, 100)) await api('DELETE', `/playlists/${S.pid}/items`, { items: c.map(uri => ({ uri })) });
+      await sleep(600);
+      src = await playlistUriCounts(S.pid);
+      const still = targets.filter(u => src.has(u));
+      if (pass === 0 && still.length) apLog(`${still.length} song(s) still present (likely duplicates). Removing again…`);
+      targets = still;
+    }
+    // 5. Record results
+    for (const u of verified) if (!src.has(u)) { S.applied[u] = true; moved++; }
+    save();
+    apLog(`Removed ${moved - alreadyGone.length} song(s) from "${S.name}".${alreadyGone.length ? ` ${alreadyGone.length} were already gone.` : ''}`);
+    const failed = uris.length - moved;
+    if (failed) {
+      $('apIcon').className = 'logo bad'; $('apIcon').textContent = '!';
+      $('apTitle').textContent = `${moved} moved, ${failed} not moved`;
+      $('apMsg').textContent = 'Nothing was deleted without a verified copy in Holding. You can try again safely.';
+      $('btnApplyRetry').classList.remove('hidden');
+    } else {
+      $('apIcon').className = 'logo ok'; $('apIcon').textContent = '✓';
+      $('apTitle').textContent = `${moved} song${moved === 1 ? '' : 's'} moved`;
+      $('apMsg').textContent = `They're safe in "${HOLDING_NAME}" if you change your mind.`;
+    }
+  } catch (e) {
+    save();
+    $('apIcon').className = 'logo bad'; $('apIcon').textContent = '!';
+    $('apTitle').textContent = 'Stopped';
+    $('apMsg').textContent = `${e.message} Your songs are safe: removal only happens after they're verified in Holding. Try again to resume.`;
+    $('btnApplyRetry').classList.remove('hidden');
+  }
+  $('btnApplyDone').classList.remove('hidden');
+}
+
+// ================= WIRING =================
 $('btnLogin').onclick = login;
-$('btnLogout').onclick = () => { LS.del('token'); log('Logged out on this device.'); refreshUI(); };
-$('t1').onclick = run('t1', t1); $('t2').onclick = run('t2', t2); $('t3').onclick = run('t3', t3);
-$('t4').onclick = run('t4', t4); $('t5').onclick = run('t5', t5); $('t6').onclick = run('t6', t6);
-$('t7a').onclick = t7a; $('t7b').onclick = run('t7b', t7b); $('t7c').onclick = run('t7c', t7c);
-$('t8').onclick = run('t8', t8); $('t9').onclick = run('t9', t9); $('t8b').onclick = t8b;
-$('btnCopy').onclick = async () => {
-  const text = header() + lines.join('\n');
-  try { await navigator.clipboard.writeText(text); alert('Copied. Paste it to Claude.'); }
-  catch { prompt('Copy this:', text); }
+$('btnSettings').onclick = () => { $('optAuto').checked = settings.autoplay; $('optStart').value = String(settings.start); $('sheet').classList.remove('hidden'); };
+$('btnCloseSheet').onclick = () => $('sheet').classList.add('hidden');
+$('sheet').onclick = e => { if (e.target.id === 'sheet') $('sheet').classList.add('hidden'); };
+$('optAuto').onchange = e => { settings.autoplay = e.target.checked; LS.set('settings', settings); };
+$('optStart').onchange = e => { settings.start = Number(e.target.value); LS.set('settings', settings); };
+$('btnLogout').onclick = () => { if (!confirm('Log out on this device? Your swipe progress is kept.')) return; LS.del('token'); me = null; $('sheet').classList.add('hidden'); show('login'); };
+$('btnBack').onclick = () => { pause(); S = null; loadPicker(); };
+$('btnReview').onclick = openReview;
+$('btnReviewBack').onclick = () => { show('swipe'); renderCards(); };
+$('btnApply').onclick = () => {
+  const n = S.tracks.filter(t => S.decisions[t.uri] === 'remove' && !S.applied[t.uri]).length;
+  if (confirm(`Move ${n} song${n === 1 ? '' : 's'} from "${S.name}" to "${HOLDING_NAME}"?`)) applyChanges();
 };
+$('btnApplyRetry').onclick = applyChanges;
+$('btnApplyDone').onclick = () => { show('swipe'); renderCards(); };
+$('btnKeep').onclick = () => act('keep');
+$('btnRemove').onclick = () => act('remove');
+$('btnSkip').onclick = () => act('skip');
+$('btnUndo').onclick = undo;
+$('btnPlay').onclick = onPlayTap;
+$('btnBack15').onclick = () => seekBy(-15000);
+$('btnFwd15').onclick = () => seekBy(15000);
 
-(async () => { log('Page loaded.'); await handleRedirect(); refreshUI(); })();
+(async () => {
+  $('clientId').value = LS.get('client_id') || '';
+  await handleRedirect();
+  if (LS.get('token')) loadPicker(); else show('login');
+})();

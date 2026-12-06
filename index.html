@@ -2,119 +2,110 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="MM Test">
-<meta name="theme-color" content="#121212">
-<title>Music Manager: Feasibility Test</title>
-<style>
-  :root { --bg:#121212; --card:#1e1e1e; --line:#2c2c2c; --text:#f2f2f2; --dim:#9a9a9a; --green:#1db954; --red:#ff5a5f; --amber:#f5b942; }
-  * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.45 -apple-system, system-ui, sans-serif;
-         padding:calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 40px); }
-  h1 { font-size:22px; margin:0 0 4px; }
-  .sub { color:var(--dim); font-size:14px; margin:0 0 16px; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; }
-  .card h2 { font-size:16px; margin:0 0 6px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
-  .card p { margin:0 0 10px; color:var(--dim); font-size:14px; }
-  .badge { font-size:12px; padding:2px 8px; border-radius:99px; background:var(--line); color:var(--dim); white-space:nowrap; }
-  .badge.pass { background:rgba(29,185,84,.18); color:var(--green); }
-  .badge.fail { background:rgba(255,90,95,.18); color:var(--red); }
-  .badge.warn { background:rgba(245,185,66,.18); color:var(--amber); }
-  button, select, input { font:inherit; width:100%; border-radius:10px; border:1px solid var(--line); padding:12px; }
-  button { background:var(--green); color:#000; font-weight:600; border:none; margin-top:6px; }
-  button.secondary { background:var(--line); color:var(--text); }
-  button:disabled { opacity:.4; }
-  select, input { background:#0d0d0d; color:var(--text); }
-  code { background:#0d0d0d; padding:2px 6px; border-radius:6px; font-size:13px; word-break:break-all; }
-  #log { white-space:pre-wrap; font:12px/1.4 ui-monospace, Menlo, monospace; color:#cfcfcf; max-height:320px; overflow:auto; background:#0d0d0d; border-radius:10px; padding:10px; }
-  .tracks img { width:40px; height:40px; border-radius:6px; object-fit:cover; flex:none; }
-  .tracks div.row { display:flex; gap:10px; align-items:center; padding:4px 0; font-size:14px; }
-  .tracks span.a { color:var(--dim); }
-  .hidden { display:none; }
-</style>
+<meta name="apple-mobile-web-app-title" content="Music Manager">
+<meta name="theme-color" content="#0e0e10">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<title>Music Manager</title>
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
-<h1>Music Manager</h1>
-<p class="sub">Feasibility test. Only touches two new playlists named "MM Test". Your existing playlists are read, never changed.</p>
 
-<div class="card" id="setup">
-  <h2>Setup <span class="badge" id="b-setup">needed</span></h2>
-  <p>Redirect URI to register in the Spotify dashboard (must match exactly):</p>
-  <p><code id="redirect"></code></p>
-  <input id="clientId" placeholder="Paste your Spotify Client ID" autocomplete="off" autocapitalize="off" spellcheck="false">
-  <button id="btnLogin">Log in with Spotify</button>
-  <button id="btnLogout" class="secondary hidden">Log out</button>
+<!-- LOGIN -->
+<section id="v-login" class="view">
+  <div class="center">
+    <div class="logo">♪</div>
+    <h1>Music Manager</h1>
+    <p class="dim">Swipe through your playlists. Keep what you love, move the rest to a holding playlist.</p>
+    <input id="clientId" placeholder="Spotify Client ID" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button id="btnLogin" class="primary">Log in with Spotify</button>
+    <p class="tiny dim">Your Client ID and login stay on this device.</p>
+  </div>
+</section>
+
+<!-- PLAYLIST PICKER -->
+<section id="v-picker" class="view">
+  <header class="bar">
+    <h2>Your playlists</h2>
+    <button id="btnSettings" class="icon" aria-label="Settings">⚙︎</button>
+  </header>
+  <div id="plList" class="list"></div>
+</section>
+
+<!-- SWIPE -->
+<section id="v-swipe" class="view">
+  <header class="bar">
+    <button id="btnBack" class="icon" aria-label="Back">‹</button>
+    <div class="bar-title">
+      <div id="swTitle" class="ellipsis"></div>
+      <div id="swProgress" class="tiny dim"></div>
+    </div>
+    <button id="btnReview" class="pill">Review</button>
+  </header>
+  <div class="progress"><div id="swBar"></div></div>
+
+  <div id="stack" class="stack"></div>
+
+  <div class="player">
+    <button id="btnBack15" class="icon sm" aria-label="Back 15 seconds">−15</button>
+    <button id="btnPlay" class="play" aria-label="Play">▶</button>
+    <button id="btnFwd15" class="icon sm" aria-label="Forward 15 seconds">+15</button>
+  </div>
+  <div id="ptime" class="tiny dim center-text">Tap ▶ to listen</div>
+
+  <div class="actions">
+    <button id="btnUndo" class="act undo" aria-label="Undo">↺</button>
+    <button id="btnRemove" class="act remove" aria-label="Remove">✕</button>
+    <button id="btnSkip" class="act skip" aria-label="Skip">⤼</button>
+    <button id="btnKeep" class="act keep" aria-label="Keep">♥</button>
+  </div>
+</section>
+
+<!-- REVIEW -->
+<section id="v-review" class="view">
+  <header class="bar">
+    <button id="btnReviewBack" class="icon" aria-label="Back">‹</button>
+    <div class="bar-title"><div>Review changes</div><div id="rvSub" class="tiny dim"></div></div>
+    <span style="width:40px"></span>
+  </header>
+  <p class="dim pad">These songs will be moved to <b>Music Manager Holding</b>, then removed from <b id="rvName"></b>. Tap a song to keep it instead.</p>
+  <div id="rvList" class="list"></div>
+  <div class="footer">
+    <button id="btnApply" class="primary danger">Move songs</button>
+  </div>
+</section>
+
+<!-- APPLYING / DONE -->
+<section id="v-apply" class="view">
+  <div class="center">
+    <div id="apIcon" class="logo spin">↻</div>
+    <h2 id="apTitle">Applying changes…</h2>
+    <p id="apMsg" class="dim">Don't close the app.</p>
+    <div id="apLog" class="log"></div>
+    <button id="btnApplyDone" class="primary hidden">Done</button>
+    <button id="btnApplyRetry" class="hidden">Try again</button>
+  </div>
+</section>
+
+<!-- SETTINGS SHEET -->
+<div id="sheet" class="sheet hidden">
+  <div class="sheet-body">
+    <h3>Settings</h3>
+    <label class="row"><span>Auto-play next song</span><input type="checkbox" id="optAuto"></label>
+    <label class="row"><span>Start songs at</span>
+      <select id="optStart"><option value="0">Beginning</option><option value="0.33">One third in</option><option value="0.5">Halfway</option></select></label>
+    <button id="btnLogout">Log out</button>
+    <button id="btnCloseSheet" class="primary">Close</button>
+  </div>
 </div>
 
-<div class="card">
-  <h2>1. Account <span class="badge" id="b1">not run</span></h2>
-  <p>Checks you're logged in and on Premium.</p>
-  <button id="t1" disabled>Run test 1</button>
-</div>
+<div id="toast" class="toast hidden"></div>
 
-<div class="card">
-  <h2>2. Your playlists <span class="badge" id="b2">not run</span></h2>
-  <p>Lists playlists you own. Pick one with at least 3 songs. It is only read.</p>
-  <button id="t2" disabled>Run test 2</button>
-  <select id="plSelect" class="hidden" style="margin-top:8px"></select>
-</div>
-
-<div class="card">
-  <h2>3. Read songs <span class="badge" id="b3">not run</span></h2>
-  <p>Reads songs from the playlist you picked (the endpoint that gave you a 403 before).</p>
-  <button id="t3" disabled>Run test 3</button>
-  <div class="tracks" id="trackList"></div>
-</div>
-
-<div class="card">
-  <h2>4. Create test playlists <span class="badge" id="b4">not run</span></h2>
-  <p>Creates private playlists "MM Test Source" and "MM Test Holding".</p>
-  <button id="t4" disabled>Run test 4</button>
-</div>
-
-<div class="card">
-  <h2>5. Add songs <span class="badge" id="b5">not run</span></h2>
-  <p>Copies 3 songs into MM Test Source, plus song 1 a second time (duplicate test).</p>
-  <button id="t5" disabled>Run test 5</button>
-</div>
-
-<div class="card">
-  <h2>6. Safe move <span class="badge" id="b6">not run</span></h2>
-  <p>Adds song 1 to Holding, confirms it's there, and only then removes it from Source.</p>
-  <button id="t6" disabled>Run test 6</button>
-</div>
-
-<div class="card">
-  <h2>6b. Remove diagnosis <span class="badge" id="b9">not run</span></h2>
-  <p>Checks whether test 6's removal showed up late, then tries removing song 3 (single copy) a different way and re-checks over 10 seconds.</p>
-  <button id="t9" disabled>Run test 6b</button>
-</div>
-
-<div class="card">
-  <h2>7. Play in this app <span class="badge" id="b7">not run</span></h2>
-  <p>Starts a Spotify player inside this page. Tap Connect, wait for "ready", then tap Play. Tell me if you hear music.</p>
-  <button id="t7a" disabled>Connect player</button>
-  <button id="t7b" disabled>Play song 2</button>
-  <button id="t7c" class="secondary" disabled>Pause / resume</button>
-</div>
-
-<div class="card">
-  <h2>8. Fallback playback <span class="badge" id="b8">not run</span></h2>
-  <p>Plays song 2 in your Spotify app instead. Open the Spotify app and play anything for a second first.</p>
-  <button id="t8" disabled>Play in Spotify app</button>
-  <button id="t8b" class="secondary" disabled>Open song in Spotify</button>
-</div>
-
-<div class="card">
-  <h2>Results</h2>
-  <p>Contains no passwords or tokens. Copy and paste it back to Claude.</p>
-  <button id="btnCopy">Copy results</button>
-  <div id="log" style="margin-top:10px"></div>
-</div>
-
-<script src="app.js?v=2"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>
