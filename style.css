@@ -108,3 +108,27 @@ button.pill { background:var(--card); padding:8px 14px; border-radius:99px; font
   border-radius:12px; text-align:center; z-index:20; box-shadow:0 8px 24px rgba(0,0,0,.5); }
 
 #exportText { width:100%; height:50vh; background:#000; color:var(--text); border:1px solid var(--line); border-radius:12px; padding:10px; font:12px/1.45 ui-monospace, Menlo, monospace; }
+
+/* ---------- Organize (read-only preview) ---------- */
+.bar .pill { flex:none; }
+.warnc { color:var(--amber); }
+.ok { color:var(--green); }
+.warnline { color:var(--amber); margin:6px 4px; }
+.sumcard { background:var(--card); border-radius:14px; padding:10px 12px; margin:6px 0 8px; font-size:14px; display:flex; flex-direction:column; gap:4px; }
+#orgFilters { padding-bottom:6px; flex:none; }
+.chev { color:var(--dim); font-size:22px; }
+.org-foot { display:flex; gap:10px; }
+.org-foot button { flex:1; }
+.org-sheet { max-height:85vh; }
+.org-scroll { overflow-y:auto; -webkit-overflow-scrolling:touch; min-height:0; flex:1; }
+.org-scroll h4 { margin:14px 0 6px; font-size:13px; color:var(--dim); text-transform:uppercase; letter-spacing:.5px; }
+.shead { display:flex; gap:12px; align-items:center; }
+.shead img { width:56px; height:56px; border-radius:8px; object-fit:cover; }
+.shead .t { font-weight:700; }
+.has { color:var(--green); padding:4px 0; }
+.opt { width:100%; display:flex; align-items:center; gap:12px; text-align:left; background:#000; border:1px solid var(--line);
+  padding:12px; margin:0 0 6px; min-height:52px; font-weight:500; }
+.opt .box { flex:none; width:22px; height:22px; border-radius:6px; border:2px solid var(--dim); }
+.opt.on { border-color:var(--green); }
+.opt.on .box { background:var(--green); border-color:var(--green); }
+.opt .otext { display:flex; flex-direction:column; min-width:0; }

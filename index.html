@@ -12,7 +12,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-192.png">
 <title>Music Manager</title>
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
 
@@ -32,6 +32,7 @@
 <section id="v-picker" class="view">
   <header class="bar">
     <h2>Your playlists</h2>
+    <button id="btnOrganize" class="pill">Organize</button>
     <button id="btnSettings" class="icon" aria-label="Settings">⚙︎</button>
   </header>
   <div id="plList" class="list"></div>
@@ -103,6 +104,50 @@
   </div>
 </section>
 
+<!-- ORGANIZE: SOURCE PICKER (read-only) -->
+<section id="v-orgsrc" class="view">
+  <header class="bar">
+    <button id="btnOrgSrcBack" class="icon" aria-label="Back">‹</button>
+    <div class="bar-title"><div>Organize</div><div class="tiny dim">Pick a source playlist</div></div>
+    <span style="width:44px"></span>
+  </header>
+  <div id="orgSrcList" class="list"></div>
+</section>
+
+<!-- ORGANIZE: PREVIEW (read-only) -->
+<section id="v-organize" class="view">
+  <header class="bar">
+    <button id="btnOrgBack" class="icon" aria-label="Back">‹</button>
+    <div class="bar-title"><div id="orgTitle" class="ellipsis"></div><div class="tiny dim">Organize preview · read-only</div></div>
+    <button id="btnOrgRefresh" class="icon" aria-label="Re-read from Spotify">↻</button>
+  </header>
+  <div id="orgSummary" class="pad"></div>
+  <div id="orgFilters" class="chips"></div>
+  <div id="orgList" class="list"></div>
+  <div class="footer org-foot">
+    <button id="btnOrgClear">Clear draft</button>
+    <button id="btnOrgBatch" class="primary">Preview batch</button>
+  </div>
+</section>
+
+<div id="orgSheet" class="sheet hidden">
+  <div class="sheet-body org-sheet">
+    <div id="orgSheetBody" class="org-scroll"></div>
+    <div class="org-foot">
+      <button id="btnOrgSheetCancel">Cancel</button>
+      <button id="btnOrgSheetDone" class="primary">Done</button>
+    </div>
+  </div>
+</div>
+
+<div id="orgBatch" class="sheet hidden">
+  <div class="sheet-body org-sheet">
+    <h3>Batch preview</h3>
+    <div id="orgBatchBody" class="org-scroll"></div>
+    <button id="btnOrgBatchClose" class="primary">Close</button>
+  </div>
+</div>
+
 <!-- SETTINGS SHEET -->
 <div id="sheet" class="sheet hidden">
   <div class="sheet-body">
@@ -131,6 +176,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="app.js?v=9"></script>
+<script src="app.js?v=10"></script>
+<script src="organize.js?v=10"></script>
 </body>
 </html>
