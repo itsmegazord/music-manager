@@ -6,6 +6,8 @@
 * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
 html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
   font:16px/1.4 -apple-system, system-ui, sans-serif; overscroll-behavior:none; }
+/* Pin the page so iOS can't scroll it underneath the fixed screens (prevents taps landing off-target) */
+html, body { position:fixed; inset:0; width:100%; overflow:hidden; touch-action:manipulation; }
 button, input, select { font:inherit; }
 .hidden { display:none !important; }
 .dim { color:var(--dim); }

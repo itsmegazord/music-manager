@@ -202,6 +202,7 @@ async function openSession(pid, name) {
   show('swipe');
   renderCards();
   loadAllContents();
+  initPlayer().catch(() => {});
 }
 
 // ---------- "Keep + add to" chips ----------
@@ -381,52 +382,86 @@ function attachSwipe(card) {
 }
 
 // ================= PLAYBACK (Web Playback SDK) =================
+// iOS rules this code follows:
+//  - activateElement() must run synchronously inside the tap, before any await.
+//  - The player is started in the background when a playlist opens, so it is ready before the first tap.
+//  - If another app (e.g. Spotify) takes over playback, our device goes inactive; we then
+//    re-send the track to our own device instead of calling resume on a dead session.
 let player = null, deviceId = null, playerReady = false, userStartedPlayback = false, playing = false, lastState = null, sdkLoading = null;
+let readyWaiters = [];
 function setPlayIcon(p) { playing = p; $('btnPlay').textContent = p ? '❚❚' : '▶'; }
+function waitReady(ms = 10000) {
+  if (playerReady) return Promise.resolve();
+  return new Promise((res, rej) => { readyWaiters.push(res); setTimeout(() => rej(new Error('Player not ready yet, tap ▶ again')), ms); });
+}
 function initPlayer() {
   if (sdkLoading) return sdkLoading;
   sdkLoading = new Promise((resolve, reject) => {
     window.onSpotifyWebPlaybackSDKReady = () => {
       player = new Spotify.Player({ name: 'Music Manager', volume: 0.9,
         getOAuthToken: cb => getToken().then(cb).catch(() => toast('Please log in again')) });
-      player.addListener('ready', ({ device_id }) => { deviceId = device_id; playerReady = true; resolve(); });
+      player.addListener('ready', ({ device_id }) => {
+        deviceId = device_id; playerReady = true; resolve();
+        readyWaiters.splice(0).forEach(r => r());
+        if (!userStartedPlayback) $('ptime').textContent = 'Tap ▶ to listen';
+      });
       player.addListener('not_ready', () => { playerReady = false; });
       player.addListener('initialization_error', ({ message }) => reject(new Error(message)));
-      player.addListener('authentication_error', () => reject(new Error('Spotify login expired. Log out and back in.')));
-      player.addListener('account_error', () => reject(new Error('Playback needs Spotify Premium.')));
+      player.addListener('authentication_error', () => toast('Spotify login expired. Log out and back in.', 4500));
+      player.addListener('account_error', () => toast('Playback needs Spotify Premium.', 4500));
       player.addListener('playback_error', ({ message }) => toast('Playback: ' + message));
       player.addListener('autoplay_failed', () => { setPlayIcon(false); toast('Tap ▶ to start audio'); });
-      player.addListener('player_state_changed', s => { lastState = s; if (s) setPlayIcon(!s.paused); });
+      player.addListener('player_state_changed', s => { lastState = s; setPlayIcon(!!(s && !s.paused)); });
       player.connect();
     };
     const sc = document.createElement('script'); sc.src = 'https://sdk.scdn.co/spotify-player.js';
     sc.onerror = () => reject(new Error("Couldn't load the Spotify player"));
     document.body.appendChild(sc);
-    setTimeout(() => reject(new Error('Player took too long to start')), 15000);
   }).catch(e => { sdkLoading = null; throw e; });
   return sdkLoading;
 }
-async function playCurrent() {
-  const t = S && S.tracks[S.index]; if (!t || !deviceId) return;
+async function reconnect() {
+  if (!player) return initPlayer();
+  playerReady = false;
+  try { player.disconnect(); } catch {}
+  await player.connect();
+  await waitReady(8000);
+}
+// Sends the current card's song to this app's player (also takes playback back from other devices).
+async function playCurrent(retry = true) {
+  const t = S && S.tracks[S.index]; if (!t) return;
+  if (!playerReady) { try { await waitReady(8000); } catch { if (retry) { await reconnect(); return playCurrent(false); } } }
   const pos = settings.start > 0 && t.dur > 60000 ? Math.floor(t.dur * settings.start) : 0;
   try {
     await api('PUT', `/me/player/play?device_id=${deviceId}`, { uris: [t.uri], position_ms: pos });
     setPlayIcon(true);
-  } catch (e) { setPlayIcon(false); toast("Couldn't play: " + e.message); }
+  } catch (e) {
+    if (retry && (e.status === 404 || e.status === 502)) { await reconnect().catch(() => {}); return playCurrent(false); }
+    setPlayIcon(false); toast("Couldn't play: " + e.message);
+  }
 }
-async function onPlayTap() {
-  try {
-    if (!playerReady) { $('ptime').textContent = 'Starting player…'; await initPlayer(); }
-    if (player.activateElement) await player.activateElement(); // iOS: unlock audio from this tap
-    const curUri = S && S.tracks[S.index]?.uri;
-    const loaded = lastState && lastState.track_window?.current_track?.uri === curUri;
-    if (!userStartedPlayback || !loaded) { userStartedPlayback = true; await playCurrent(); }
-    else await player.togglePlay();
-  } catch (e) { $('ptime').textContent = ''; toast(e.message, 4500); }
+function onPlayTap() {
+  // MUST be synchronous and first: unlocks audio on iOS for this tap.
+  try { if (player && player.activateElement) player.activateElement(); } catch {}
+  (async () => {
+    try {
+      if (!player) { $('ptime').textContent = 'Starting player…'; await initPlayer(); try { player.activateElement && player.activateElement(); } catch {} }
+      if (playing) { await player.pause(); setPlayIcon(false); return; }
+      userStartedPlayback = true;
+      const curUri = S && S.tracks[S.index]?.uri;
+      const s = playerReady ? await player.getCurrentState() : null; // null = our device isn't the active one
+      if (s && s.track_window?.current_track?.uri === curUri) {
+        await player.resume();
+        await sleep(700);
+        const s2 = await player.getCurrentState();
+        if (!s2 || s2.paused) await playCurrent(); // resume didn't take: re-send the song
+      } else await playCurrent();
+    } catch (e) { toast(e.message, 4000); }
+  })();
 }
 async function seekBy(ms) {
-  if (!player || !lastState) return;
-  const s = await player.getCurrentState(); if (!s) return;
+  if (!player) return;
+  const s = await player.getCurrentState(); if (!s) { toast('Tap ▶ first'); return; }
   await player.seek(Math.max(0, Math.min(s.duration - 1000, s.position + ms)));
 }
 function pause() { if (player && playing) player.pause().catch(() => {}); }
@@ -434,7 +469,17 @@ setInterval(async () => {
   if (!player || !playerReady || !$('v-swipe').classList.contains('active')) return;
   const s = await player.getCurrentState().catch(() => null);
   if (s && s.track_window?.current_track) $('ptime').textContent = `${fmtTime(s.position)} / ${fmtTime(s.duration)}`;
+  else if (userStartedPlayback && playing) setPlayIcon(false); // another device took over
 }, 1000);
+
+// ================= iOS LAYOUT FIX =================
+// Home-screen apps on iOS can end up with the page shifted after the keyboard, a login redirect,
+// a confirm dialog or switching apps, making taps land above the button. Keep the page pinned.
+function pinViewport() { if (window.scrollX || window.scrollY) window.scrollTo(0, 0); }
+['resize', 'orientationchange', 'pageshow', 'focusout'].forEach(ev => window.addEventListener(ev, () => setTimeout(pinViewport, 60)));
+window.visualViewport && window.visualViewport.addEventListener('resize', () => setTimeout(pinViewport, 60));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(pinViewport, 60); });
+window.addEventListener('scroll', pinViewport, { passive: true });
 
 // ================= REVIEW + APPLY =================
 const plName = pid => (owned.find(p => p.id === pid) || {}).name || 'playlist';
@@ -624,7 +669,7 @@ $('btnApply').onclick = () => {
   const parts = [];
   if (adds) parts.push(`add ${plural(adds, 'song')} to other playlists`);
   if (rem) parts.push(`move ${plural(rem, 'song')} from "${S.name}" to "${HOLDING_NAME}"`);
-  if (confirm(parts.join(' and ').replace(/^./, c => c.toUpperCase()) + '?')) applyChanges();
+  const ok = confirm(parts.join(' and ').replace(/^./, c => c.toUpperCase()) + '?'); pinViewport(); if (ok) applyChanges();
 };
 $('btnApplyRetry').onclick = applyChanges;
 $('btnApplyDone').onclick = () => { show('swipe'); renderCards(); };
