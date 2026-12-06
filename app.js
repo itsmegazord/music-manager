@@ -33,7 +33,36 @@ function isKept(p) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtTime = ms => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
-const settings = Object.assign({ autoplay: true, start: 0.33 }, LS.get('settings') || {});
+const settings = Object.assign({ autoplay: true, start: 0.33, goal: 20 }, LS.get('settings') || {});
+
+// ---------- look: colorful accents + blurred album art behind the app ----------
+const PALETTE = ['#ff5f6d', '#ffb347', '#1ed760', '#4facfe', '#c471f5', '#f857a6', '#43e97b', '#fa709a', '#30cfd0', '#f6d365'];
+const accent = s => { let h = 0; for (const c of String(s || '')) h = (h * 31 + c.codePointAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; };
+function setBg(url) {
+  const bg = document.getElementById('bgArt'); if (!bg) return;
+  bg.style.backgroundImage = url ? `url("${String(url).replace(/"/g, '')}")` : '';
+  document.body.classList.toggle('has-art', !!url);
+}
+
+// ---------- progress stats: songs sorted per day, streak ----------
+const dayKey = d => d.toLocaleDateString('en-CA');
+function bumpStats(n) {
+  const st = LS.get('stats') || { days: {} }; const k = dayKey(new Date());
+  st.days[k] = Math.max(0, (st.days[k] || 0) + n); LS.set('stats', st);
+}
+function statsSummary() {
+  const days = (LS.get('stats') || { days: {} }).days, d = new Date();
+  const today = days[dayKey(d)] || 0;
+  if (!today) d.setDate(d.getDate() - 1);
+  let streak = 0; while (days[dayKey(d)]) { streak++; d.setDate(d.getDate() - 1); }
+  return { today, streak };
+}
+function copyText(text) {
+  return navigator.clipboard.writeText(text).catch(() => {
+    const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length); document.execCommand('copy'); ta.remove(); pinViewport();
+  });
+}
 
 let toastTimer;
 function toast(msg, ms = 2800) {
@@ -41,6 +70,8 @@ function toast(msg, ms = 2800) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('hidden'), ms);
 }
 function show(view) {
+  document.body.dataset.view = view;
+  if (view !== 'swipe') setBg(null);
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'v-' + view));
 }
 
@@ -161,21 +192,34 @@ async function loadPicker() {
     owned = all.filter(p => p.owner && p.owner.id === me.id && p.name !== HOLDING_NAME && !p.name.startsWith('MM Test'))
       .sort((a, b) => rank(a) - rank(b));
     LS.set('owned', owned.map(p => ({ id: p.id, name: p.name })));
+    const first = (me.display_name || '').trim().split(/\s+/)[0];
+    const hr = new Date().getHours();
+    $('helloName').textContent = `${hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening'}${first ? ', ' + first : ''}`;
+    const st = statsSummary();
+    $('helloStats').textContent = st.today || st.streak
+      ? `${st.streak ? `🔥 ${st.streak}-day streak · ` : ''}${plural(st.today, 'song')} sorted today`
+      : 'Sort a few songs to start a streak';
     if (!owned.length) { $('plList').innerHTML = '<p class="dim pad">No playlists you own were found.</p>'; return; }
-    $('plList').innerHTML = owned.map(p => {
+    const card = (p, hero) => {
       const s = LS.get('session_' + p.id);
       const n = (p.items || p.tracks || {}).total;
       const img = (p.images || [])[0]?.url;
-      let tag = '';
-      if (s) {
+      let pct = 0, tag = '';
+      if (s && s.tracks.length) {
         const done = s.tracks.filter(t => s.decisions[t.uri] && s.decisions[t.uri] !== 'skip').length;
-        tag = `<span class="tag">${done}/${s.tracks.length}</span>`;
+        pct = Math.round(done / s.tracks.length * 100); tag = `<span class="ptag">${done}/${s.tracks.length}</span>`;
       }
-      return `<div class="item" data-id="${esc(p.id)}" data-name="${esc(p.name)}">
-        ${img ? `<img src="${esc(img)}" alt="" loading="lazy">` : '<div class="ph"></div>'}
-        <div class="meta"><div class="t ellipsis">${esc(p.name)}</div><div class="s">${n != null ? n + ' songs' : ''}${isInboxName(p.name) ? ' · review inbox' : ''}</div></div>${tag}</div>`;
-    }).join('');
-    $('plList').querySelectorAll('.item').forEach(el => el.onclick = () => openSession(el.dataset.id, el.dataset.name));
+      return `<div class="pcard ${hero ? 'hero' : ''}" data-id="${esc(p.id)}" data-name="${esc(p.name)}" style="--acc:${accent(p.name)}">
+        <div class="pcov" ${img ? `style="background-image:url('${esc(img)}')"` : ''}>${img ? '' : `<span>${esc([...p.name][0] || '♪')}</span>`}</div>
+        <div class="pbody"><div class="pname ellipsis">${esc(p.name)}</div>
+        <div class="pmeta">${n != null ? plural(n, 'song') : ''}${hero ? ' · your review inbox' : ''}</div>
+        ${pct ? `<div class="pbar"><div style="width:${pct}%"></div></div>` : ''}</div>${tag}</div>`;
+    };
+    const fa = owned.filter(p => isInboxName(p.name)), kept = owned.filter(isKept), rest = owned.filter(p => !isInboxName(p.name) && !isKept(p));
+    $('plList').innerHTML = fa.map(p => card(p, true)).join('')
+      + (kept.length ? `<h3 class="sec">Keepers</h3><div class="pgrid">${kept.map(p => card(p)).join('')}</div>` : '')
+      + (rest.length ? `<h3 class="sec">${kept.length ? 'Everything else' : 'Your playlists'}</h3><div class="pgrid">${rest.map(p => card(p)).join('')}</div>` : '');
+    $('plList').querySelectorAll('.pcard').forEach(el => el.onclick = () => openSession(el.dataset.id, el.dataset.name));
   } catch (e) { $('plList').innerHTML = `<p class="dim pad">Couldn't load playlists: ${esc(e.message)}</p>`; }
 }
 
@@ -214,6 +258,7 @@ async function openSession(pid, name) {
   S.adds = S.adds || {};             // uri -> [target playlist ids]
   S.addsApplied = S.addsApplied || {}; // `${uri}|${pid}` -> true
   if (!owned.length) owned = LS.get('owned') || [];
+  sessionCount = 0; goalPending = false;
   show('swipe');
   renderCards();
   loadAllContents();
@@ -306,6 +351,7 @@ function renderCards() {
     return;
   }
   const cur = S.tracks[S.index], next = S.tracks[S.index + 1];
+  setBg(cur.artBig || cur.art);
   stack.innerHTML = (next ? cardHTML(next, 'next') : '') + cardHTML(cur, 'top');
   attachSwipe(stack.querySelector('.card.top'));
   if (pausedAt && pausedAt.uri !== cur.uri) pausedAt = null;
@@ -330,6 +376,20 @@ function decide(kind) {
   if (S.history.length > 200) S.history.shift();
   S.index++;
   save();
+  if (kind !== 'skip') {
+    bumpStats(1); sessionCount++;
+    if (settings.goal && sessionCount % settings.goal === 0) goalPending = true;
+  }
+}
+// ---------- session goal ("do 20 songs") ----------
+let sessionCount = 0, goalPending = false;
+function maybeCelebrate() {
+  if (!goalPending) return; goalPending = false;
+  const st = statsSummary();
+  $('goalTitle').textContent = `${sessionCount} songs sorted`;
+  $('goalMsg').textContent = `${st.streak > 1 ? `🔥 ${st.streak}-day streak. ` : ''}Take a break and apply what you've got, or keep going.`;
+  pause();
+  $('goalSheet').classList.remove('hidden');
 }
 function animateOut(card, kind) {
   const dx = kind === 'keep' ? 1 : kind === 'remove' ? -1 : 0;
@@ -344,7 +404,7 @@ function act(kind) {
   busy = true;
   const card = $('stack').querySelector('.card.top');
   if (card) animateOut(card, kind);
-  setTimeout(() => { decide(kind); renderCards(); busy = false; }, card ? 260 : 0);
+  setTimeout(() => { decide(kind); renderCards(); busy = false; maybeCelebrate(); }, card ? 260 : 0);
 }
 function undo() {
   if (!S || !S.history.length || busy) return;
@@ -352,6 +412,7 @@ function undo() {
   if (S.applied[uri] || (S.movedOut || {})[uri]) { toast(faSession() ? 'That change was already applied in Spotify.' : 'That song was already moved to Free Agents. Add it back from there.', 4500); S.history.push(uri); return; }
   if (Object.keys(S.addsApplied).some(k => k.startsWith(uri + '|'))) toast('Additions already applied for that song stay in place.');
   // keep S.adds[uri] so the chips re-light; decide() overwrites it
+  if (S.decisions[uri] && S.decisions[uri] !== 'skip') { bumpStats(-1); sessionCount = Math.max(0, sessionCount - 1); }
   delete S.decisions[uri];
   const i = S.tracks.findIndex(t => t.uri === uri);
   if (i >= 0) S.index = i;
@@ -733,12 +794,45 @@ async function copyExport() {
   catch { ta.removeAttribute('readonly'); ta.focus(); ta.select(); ta.setSelectionRange(0, ta.value.length); document.execCommand('copy'); ta.setAttribute('readonly', ''); ta.blur(); pinViewport(); toast('Copied. Paste it into ChatGPT.'); }
 }
 
+// ================= RECENTLY DELETED =================
+function openDeleted() {
+  const log = LS.get('removed_log') || [];
+  const items = log.map((x, i) => ({ ...x, i })).reverse();
+  $('deletedList').innerHTML = items.length ? items.map(x => `<div class="item"><div class="meta">
+      <div class="t ellipsis">${esc(x.name)}</div><div class="s ellipsis">${esc(x.artist)} · ${new Date(x.at).toLocaleDateString()}</div></div>
+      ${x.restored ? '<span class="tag">Back</span>' : `<button class="pill" data-i="${x.i}">Put back</button>`}</div>`).join('')
+    : '<p class="dim">Nothing deleted yet.</p>';
+  $('deletedList').querySelectorAll('[data-i]').forEach(b => b.onclick = async () => {
+    b.disabled = true; b.textContent = '…';
+    try {
+      const all = LS.get('removed_log') || [], x = all[+b.dataset.i];
+      const r = await addVerified(await getFreeAgentsId(), [x.uri]);
+      if (!r.verified.has(x.uri)) throw new Error("couldn't confirm it");
+      x.restored = true; LS.set('removed_log', all); toast(`"${x.name}" is back in Free Agents`); openDeleted();
+    } catch (e) { toast("Couldn't put it back: " + e.message, 4500); b.disabled = false; b.textContent = 'Put back'; }
+  });
+  $('sheet').classList.add('hidden');
+  $('deletedSheet').classList.remove('hidden');
+}
+
 // ================= WIRING =================
+$('btnDeleted').onclick = openDeleted;
+$('btnDeletedClose').onclick = () => $('deletedSheet').classList.add('hidden');
+$('optGoal').onchange = e => { settings.goal = Number(e.target.value); LS.set('settings', settings); };
+$('btnGoalReview').onclick = () => { $('goalSheet').classList.add('hidden'); openReview(); };
+$('btnGoalMore').onclick = () => $('goalSheet').classList.add('hidden');
+$('btnInvite').onclick = async () => {
+  const cid = LS.get('client_id'); if (!cid) { toast('Log in first'); return; }
+  await copyText(REDIRECT_URI + '#cid=' + encodeURIComponent(cid));
+  toast('Invite link copied. Also add their Spotify email in your Spotify developer dashboard (up to 5 people in total).', 6500);
+};
+$('btnShowCid').onclick = () => { $('clientId').classList.remove('hidden'); $('btnShowCid').classList.add('hidden'); };
 $('btnExport').onclick = exportPlaylists;
 $('btnExportCopy').onclick = copyExport;
 $('btnExportClose').onclick = () => $('exportSheet').classList.add('hidden');
 $('btnLogin').onclick = login;
-$('btnSettings').onclick = () => { $('optAuto').checked = settings.autoplay; $('optStart').value = String(settings.start); $('sheet').classList.remove('hidden'); };
+$('btnSettings').onclick = () => { $('optAuto').checked = settings.autoplay; $('optStart').value = String(settings.start); $('optGoal').value = String(settings.goal);
+  const nDel = (LS.get('removed_log') || []).filter(x => !x.restored).length; $('btnDeleted').textContent = nDel ? `Recently deleted (${nDel})` : 'Recently deleted'; $('sheet').classList.remove('hidden'); };
 $('btnCloseSheet').onclick = () => $('sheet').classList.add('hidden');
 $('sheet').onclick = e => { if (e.target.id === 'sheet') $('sheet').classList.add('hidden'); };
 $('optAuto').onchange = e => { settings.autoplay = e.target.checked; LS.set('settings', settings); };
@@ -765,7 +859,11 @@ $('btnBack15').onclick = () => seekBy(-15000);
 $('btnFwd15').onclick = () => seekBy(15000);
 
 (async () => {
+  // Invite links look like .../music-manager/#cid=<Client ID>. The part after # never leaves the phone.
+  const hp = new URLSearchParams(location.hash.slice(1));
+  if (hp.get('cid')) { LS.set('client_id', hp.get('cid').trim()); history.replaceState(null, '', REDIRECT_URI); }
   $('clientId').value = LS.get('client_id') || '';
+  if ($('clientId').value) { $('clientId').classList.add('hidden'); $('btnShowCid').classList.remove('hidden'); }
   await handleRedirect();
   if (LS.get('token')) loadPicker(); else show('login');
 })();

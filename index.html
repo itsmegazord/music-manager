@@ -12,26 +12,33 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-192.png">
 <title>Music Manager</title>
-<link rel="stylesheet" href="style.css?v=13">
+<link rel="stylesheet" href="style.css?v=16">
 </head>
 <body>
+<div id="bgArt" aria-hidden="true"></div>
 
 <!-- LOGIN -->
 <section id="v-login" class="view">
   <div class="center">
     <div class="logo">♪</div>
     <h1>Music Manager</h1>
-    <p class="dim">Swipe through your playlists. Keep what you love, move the rest to a holding playlist.</p>
+    <p class="dim">Turn a mountain of playlists into a few minutes of swiping. Keep what you love, file it where it fits.</p>
     <input id="clientId" placeholder="Spotify Client ID" autocomplete="off" autocapitalize="off" spellcheck="false">
     <button id="btnLogin" class="primary">Log in with Spotify</button>
-    <p class="tiny dim">Your Client ID and login stay on this device.</p>
+    <button id="btnShowCid" class="linkbtn tiny hidden">Use a different app ID</button>
+    <div class="promise tiny">
+      <div>✓ Nothing changes in your Spotify until you review and confirm.</div>
+      <div>✓ Songs are copied and checked before they leave any playlist.</div>
+      <div>✓ Your login stays on this phone.</div>
+    </div>
+    <p class="tiny dim">Got an invite link? Open it first. Your friend also has to add your Spotify email to their app.</p>
   </div>
 </section>
 
 <!-- PLAYLIST PICKER -->
 <section id="v-picker" class="view">
   <header class="bar">
-    <h2>Your playlists</h2>
+    <div class="hello"><div id="helloName" class="hello-t">Your music</div><div id="helloStats" class="tiny dim"></div></div>
     <button id="btnOrganize" class="pill">Organize</button>
     <button id="btnSettings" class="icon" aria-label="Settings">⚙︎</button>
   </header>
@@ -167,6 +174,10 @@
     <label class="row"><span>Auto-play next song</span><input type="checkbox" id="optAuto"></label>
     <label class="row"><span>Start songs at</span>
       <select id="optStart"><option value="0">Beginning</option><option value="0.33">One third in</option><option value="0.5">Halfway</option></select></label>
+    <label class="row"><span>Session goal</span>
+      <select id="optGoal"><option value="10">10 songs</option><option value="20">20 songs</option><option value="50">50 songs</option><option value="0">No goal</option></select></label>
+    <button id="btnDeleted">Recently deleted</button>
+    <button id="btnInvite">Copy invite link for a friend</button>
     <button id="btnExport">Export my playlists</button>
     <button id="btnLogout">Log out</button>
     <button id="btnCloseSheet" class="primary">Close</button>
@@ -184,9 +195,30 @@
   </div>
 </div>
 
+<!-- GOAL REACHED -->
+<div id="goalSheet" class="sheet hidden">
+  <div class="sheet-body center-text">
+    <div class="confetti">🎉</div>
+    <h3 id="goalTitle">Nice work</h3>
+    <p id="goalMsg" class="dim"></p>
+    <button id="btnGoalReview" class="primary">Review and apply</button>
+    <button id="btnGoalMore">Keep going</button>
+  </div>
+</div>
+
+<!-- RECENTLY DELETED -->
+<div id="deletedSheet" class="sheet hidden">
+  <div class="sheet-body org-sheet">
+    <h3>Recently deleted</h3>
+    <p class="tiny dim" style="margin:0">Songs you deleted from Free Agents, newest first. Put one back and it returns to Free Agents.</p>
+    <div id="deletedList" class="org-scroll"></div>
+    <button id="btnDeletedClose" class="primary">Close</button>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden"></div>
 
-<script src="app.js?v=13"></script>
-<script src="organize.js?v=13"></script>
+<script src="app.js?v=14"></script>
+<script src="organize.js?v=14"></script>
 </body>
 </html>

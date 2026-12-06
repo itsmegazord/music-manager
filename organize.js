@@ -397,7 +397,12 @@ function orgMergeRender() {
   const active = P.per.filter(c => c.toFA + c.filed + c.already + c.stays > 0);
   const row = (p, sub, btn) => `<div class="item mg"><div class="meta"><div class="t ellipsis">${esc(p.name)}</div><div class="s">${sub}</div></div>
       <button class="pill" data-toggle="${esc(p.id)}">${btn}</button></div>`;
-  $('mgList').innerHTML = `<div class="sumcard">
+  const confirmed = !!LS.get('kept_confirmed');
+  $('mgList').innerHTML = (confirmed ? '' : `<div class="sumcard keepers">
+      <div><b>First, pick your keepers.</b></div>
+      <div class="tiny">Keepers are the playlists you want to keep as they are. Everything else gets merged into Free Agents.
+      Use <b>Keep instead</b> / <b>Merge instead</b> below, then tap <b>Confirm keepers</b>.</div></div>`)
+    + `<div class="sumcard">
       <div><b>${plural(P.toFA.length, 'song')}</b> copied into Free Agents${P.fa ? '' : ' (a new private playlist)'}.</div>
       <div class="tiny dim">${P.filed} already in a kept playlist: they just leave the old playlists.${P.already ? ` ${P.already} already in Free Agents.` : ''}${P.faOut.length ? ` ${plural(P.faOut.length, 'song')} in Free Agents ${P.faOut.length === 1 ? 'is' : 'are'} already in a kept playlist and will leave Free Agents.` : ''}${P.stays ? ` ${P.stays} local file${P.stays === 1 ? '' : 's'}/episode${P.stays === 1 ? '' : 's'} can't be copied and will stay where ${P.stays === 1 ? 'it is' : 'they are'}.` : ''}</div>
       <div class="tiny dim">Then ${plural(active.length, 'playlist')} below will be empty. Delete them in Spotify when you're ready.</div></div>`
@@ -410,6 +415,8 @@ function orgMergeRender() {
     o[p.id] = !isKept(p); LS.set('kept_override', o); orgMergeRender();
   });
   const work = P.toFA.length + P.faOut.length + P.per.reduce((a, c) => a + c.filed + c.already, 0);
+  if (!P.kept.length) { $('btnMergeGo').disabled = true; $('btnMergeGo').textContent = 'Pick at least one keeper'; return; }
+  if (!confirmed) { $('btnMergeGo').disabled = false; $('btnMergeGo').textContent = `Confirm ${plural(P.kept.length, 'keeper')}`; return; }
   $('btnMergeGo').disabled = !work;
   $('btnMergeGo').textContent = work ? 'Merge into Free Agents' : 'Nothing to merge';
 }
@@ -420,6 +427,11 @@ async function orgMergeOpen() {
 }
 function orgMergeConfirm() {
   const P = orgMergePlan();
+  if (!P.kept.length) return;
+  if (!LS.get('kept_confirmed')) {   // first tap only confirms the keeper list; merging is a separate tap
+    LS.set('kept_confirmed', true); orgMergeRender(); $('mgList').scrollTop = 0;
+    toast('Keepers saved. Check the plan, then tap Merge.'); return;
+  }
   const names = P.per.filter(c => c.toFA + c.filed + c.already).map(c => c.p.name);
   const ok = confirm(`Copy ${plural(P.toFA.length, 'song')} into Free Agents, check them, then empty these playlists:\n\n${names.join(', ')}\n\n`
     + `Songs already in your kept playlists aren't copied, just taken out.${P.faOut.length ? ` ${plural(P.faOut.length, 'song')} also leave Free Agents.` : ''} No playlist is deleted.`);
