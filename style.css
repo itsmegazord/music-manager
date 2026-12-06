@@ -70,6 +70,17 @@ button.pill { background:var(--card); padding:8px 14px; border-radius:99px; font
 .stamp.skip { left:50%; transform:translateX(-50%); color:var(--blue); bottom:24px; top:auto; }
 .empty { position:absolute; inset:0; display:grid; place-items:center; text-align:center; color:var(--dim); padding:24px; }
 
+.chips-wrap { margin:0 0 8px; }
+.chips-label { padding:0 16px 4px; }
+.chips { display:flex; gap:8px; overflow-x:auto; padding:0 16px 2px; scrollbar-width:none; -webkit-overflow-scrolling:touch; }
+.chips::-webkit-scrollbar { display:none; }
+.chip { flex:none; padding:8px 14px; border-radius:99px; background:var(--card); border:1px solid var(--line); color:var(--text);
+  font-size:14px; font-weight:500; white-space:nowrap; }
+.chip.on { background:var(--green); border-color:var(--green); color:#04140a; font-weight:700; }
+.chip.has { opacity:.45; }
+.sec { margin:14px 4px 2px; font-size:15px; }
+.list > p.tiny { margin:0 4px 6px; }
+.item .to { color:var(--green); font-size:13px; }
 .player { display:flex; justify-content:center; align-items:center; gap:18px; }
 .play { width:56px; height:56px; border-radius:50%; background:var(--text); color:#000; font-size:22px; padding:0; }
 #ptime { margin:4px 0 6px; min-height:16px; }

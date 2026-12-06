@@ -12,7 +12,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-192.png">
 <title>Music Manager</title>
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 
@@ -51,6 +51,11 @@
 
   <div id="stack" class="stack"></div>
 
+  <div class="chips-wrap">
+    <div class="chips-label tiny dim">Keep + add to</div>
+    <div id="chips" class="chips"></div>
+  </div>
+
   <div class="player">
     <button id="btnBack15" class="icon sm" aria-label="Back 15 seconds">−15</button>
     <button id="btnPlay" class="play" aria-label="Play">▶</button>
@@ -73,10 +78,16 @@
     <div class="bar-title"><div>Review changes</div><div id="rvSub" class="tiny dim"></div></div>
     <span style="width:40px"></span>
   </header>
-  <p class="dim pad">These songs will be moved to <b>Music Manager Holding</b>, then removed from <b id="rvName"></b>. Tap a song to keep it instead.</p>
-  <div id="rvList" class="list"></div>
+  <div class="list" id="rvScroll">
+    <h3 class="sec" id="rvAddHead">Add to other playlists</h3>
+    <p class="dim tiny" id="rvAddNote">Tap a song to cancel its additions.</p>
+    <div id="rvAdds"></div>
+    <h3 class="sec" id="rvRemHead">Remove</h3>
+    <p class="dim tiny" id="rvRemNote">Moved to <b>Music Manager Holding</b>, then removed from <b id="rvName"></b>. Tap a song to keep it instead.</p>
+    <div id="rvList"></div>
+  </div>
   <div class="footer">
-    <button id="btnApply" class="primary danger">Move songs</button>
+    <button id="btnApply" class="primary">Apply changes</button>
   </div>
 </section>
 
@@ -106,6 +117,6 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="app.js?v=3"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>

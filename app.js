@@ -121,13 +121,31 @@ async function playlistUriCounts(pid) {
 
 // ================= PLAYLIST PICKER =================
 let me = null;
+let owned = [];                 // [{id, name}] playlists you own (for chips)
+const plContents = new Map();   // pid -> Set of track URIs (for "already in" check)
+async function loadContents(pid, force) {
+  if (!force && plContents.has(pid)) return plContents.get(pid);
+  const set = new Set((await playlistUriCounts(pid)).keys());
+  plContents.set(pid, set);
+  return set;
+}
+let contentsLoading = false;
+async function loadAllContents() {
+  if (contentsLoading) return; contentsLoading = true;
+  try {
+    for (const p of chipPlaylists()) {
+      if (!plContents.has(p.id)) { try { await loadContents(p.id); } catch {} if (S) renderChips(); }
+    }
+  } finally { contentsLoading = false; }
+}
 async function loadPicker() {
   show('picker');
   $('plList').innerHTML = '<p class="dim pad">Loading…</p>';
   try {
     me = me || await api('GET', '/me');
     const all = await pageAll('/me/playlists?limit=50');
-    const owned = all.filter(p => p.owner && p.owner.id === me.id && p.name !== HOLDING_NAME && !p.name.startsWith('MM Test'));
+    owned = all.filter(p => p.owner && p.owner.id === me.id && p.name !== HOLDING_NAME && !p.name.startsWith('MM Test'));
+    LS.set('owned', owned.map(p => ({ id: p.id, name: p.name })));
     if (!owned.length) { $('plList').innerHTML = '<p class="dim pad">No playlists you own were found.</p>'; return; }
     $('plList').innerHTML = owned.map(p => {
       const s = LS.get('session_' + p.id);
@@ -178,26 +196,60 @@ async function openSession(pid, name) {
     } catch (e) { toast("Couldn't load songs: " + e.message, 5000); loadPicker(); return; }
   }
   S.name = name || S.name;
+  S.adds = S.adds || {};             // uri -> [target playlist ids]
+  S.addsApplied = S.addsApplied || {}; // `${uri}|${pid}` -> true
+  if (!owned.length) owned = LS.get('owned') || [];
   show('swipe');
   renderCards();
+  loadAllContents();
+}
+
+// ---------- "Keep + add to" chips ----------
+let sel = new Set();
+function chipPlaylists() {
+  const usage = LS.get('chip_usage') || {};
+  return owned.filter(p => !S || p.id !== S.pid)
+    .map(p => ({ id: p.id, name: p.name, n: usage[p.id] || 0 }))
+    .sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
+}
+function renderChips() {
+  const t = S && S.tracks[S.index];
+  const box = $('chips');
+  if (!t) { box.innerHTML = ''; return; }
+  const scroll = box.scrollLeft;
+  box.innerHTML = chipPlaylists().map(p => {
+    const has = plContents.get(p.id)?.has(t.uri);
+    return `<button class="chip ${sel.has(p.id) ? 'on' : ''} ${has ? 'has' : ''}" data-id="${esc(p.id)}" ${has ? 'disabled' : ''}>${has ? '✓ ' : ''}${esc(p.name)}</button>`;
+  }).join('');
+  box.scrollLeft = scroll;
+  box.querySelectorAll('.chip').forEach(c => c.onclick = () => {
+    sel.has(c.dataset.id) ? sel.delete(c.dataset.id) : sel.add(c.dataset.id);
+    c.classList.toggle('on', sel.has(c.dataset.id));
+  });
 }
 
 function remaining() { return S.tracks.length - S.index; }
+function pendingAddTargets(uri) {
+  if (S.decisions[uri] !== 'keep') return [];
+  return (S.adds[uri] || []).filter(pid => !S.addsApplied[uri + '|' + pid]);
+}
 function counts() {
-  let keep = 0, remove = 0, skip = 0, pending = 0;
+  let keep = 0, remove = 0, skip = 0, pending = 0, adds = 0;
   for (const t of S.tracks) {
     const d = S.decisions[t.uri];
-    if (d === 'keep') keep++; else if (d === 'skip') skip++;
+    if (d === 'keep') { keep++; if (pendingAddTargets(t.uri).length) adds++; }
+    else if (d === 'skip') skip++;
     else if (d === 'remove') { remove++; if (!S.applied[t.uri]) pending++; }
   }
-  return { keep, remove, skip, pending };
+  return { keep, remove, skip, pending, adds };
 }
 function updateHeader() {
   const c = counts();
   $('swTitle').textContent = S.name;
-  $('swProgress').textContent = `${Math.min(S.index + 1, S.tracks.length)} of ${S.tracks.length} · ${c.pending} to remove`;
+  $('swProgress').textContent = `${Math.min(S.index + 1, S.tracks.length)} of ${S.tracks.length} · ${c.pending} to remove${c.adds ? ` · ${c.adds} to add` : ''}`;
   $('swBar').style.width = (S.tracks.length ? (S.index / S.tracks.length) * 100 : 0) + '%';
-  $('btnReview').textContent = c.pending ? `Review (${c.pending})` : 'Review';
+  const total = c.pending + c.adds;
+  $('btnReview').textContent = total ? `Review (${total})` : 'Review';
   $('btnUndo').disabled = !S.history.length;
 }
 
@@ -224,19 +276,23 @@ function renderCards() {
   if (S.index >= S.tracks.length) {
     const c = counts();
     stack.innerHTML = `<div class="empty"><div><div style="font-size:44px">✓</div><h2>All done</h2>
-      <p>${c.keep} kept · ${c.pending} to remove · ${c.skip} skipped</p>
-      ${c.pending ? '<button class="primary" id="btnEndReview">Review changes</button>' : ''}
+      <p>${c.keep} kept · ${c.pending} to remove · ${c.adds} to add elsewhere · ${c.skip} skipped</p>
+      ${c.pending || c.adds ? '<button class="primary" id="btnEndReview">Review changes</button>' : ''}
       ${c.skip ? '<p><button id="btnRedoSkips">Go through skipped songs</button></p>' : ''}
       <p><button id="btnStartOver">Start over</button></p></div></div>`;
     $('btnEndReview') && ($('btnEndReview').onclick = openReview);
     $('btnRedoSkips') && ($('btnRedoSkips').onclick = redoSkips);
     $('btnStartOver').onclick = startOver;
+    sel = new Set(); renderChips();
     pause();
     return;
   }
   const cur = S.tracks[S.index], next = S.tracks[S.index + 1];
   stack.innerHTML = (next ? cardHTML(next, 'next') : '') + cardHTML(cur, 'top');
   attachSwipe(stack.querySelector('.card.top'));
+  sel = new Set((S.adds[cur.uri] || []).filter(pid => !S.addsApplied[cur.uri + '|' + pid])); // restores picks after undo
+  $('chips').scrollLeft = 0;
+  renderChips();
   if (playerReady && settings.autoplay && userStartedPlayback) playCurrent();
   else setPlayIcon(false);
 }
@@ -245,6 +301,12 @@ function decide(kind) {
   if (!S || S.index >= S.tracks.length) return;
   const t = S.tracks[S.index];
   S.decisions[t.uri] = kind;
+  if (kind === 'keep' && sel.size) {
+    S.adds[t.uri] = [...sel];
+    const usage = LS.get('chip_usage') || {};
+    sel.forEach(pid => usage[pid] = (usage[pid] || 0) + 1);
+    LS.set('chip_usage', usage);
+  } else if (!Object.keys(S.addsApplied).some(k => k.startsWith(t.uri + '|'))) delete S.adds[t.uri];
   S.history.push(t.uri);
   if (S.history.length > 200) S.history.shift();
   S.index++;
@@ -269,6 +331,8 @@ function undo() {
   if (!S || !S.history.length || busy) return;
   const uri = S.history.pop();
   if (S.applied[uri]) { toast('That song was already moved. Add it back from Music Manager Holding in Spotify.', 4500); S.history.push(uri); return; }
+  if (Object.keys(S.addsApplied).some(k => k.startsWith(uri + '|'))) toast('Additions already applied for that song stay in place.');
+  // keep S.adds[uri] so the chips re-light; decide() overwrites it
   delete S.decisions[uri];
   const i = S.tracks.findIndex(t => t.uri === uri);
   if (i >= 0) S.index = i;
@@ -373,24 +437,51 @@ setInterval(async () => {
 }, 1000);
 
 // ================= REVIEW + APPLY =================
+const plName = pid => (owned.find(p => p.id === pid) || {}).name || 'playlist';
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+function reviewCounts() {
+  const rem = S.tracks.filter(t => S.decisions[t.uri] === 'remove' && !S.applied[t.uri]).length;
+  let adds = 0; for (const t of S.tracks) adds += pendingAddTargets(t.uri).length;
+  return { rem, adds };
+}
+function refreshReviewButton() {
+  const { rem, adds } = reviewCounts();
+  const parts = [];
+  if (adds) parts.push(`add ${plural(adds, 'song')}`);
+  if (rem) parts.push(`move ${rem}`);
+  $('btnApply').disabled = !(rem || adds);
+  $('btnApply').textContent = parts.length ? 'Apply: ' + parts.join(', ') : 'Nothing to apply';
+  $('btnApply').classList.toggle('danger', !!rem);
+  $('rvSub').textContent = `${plural(rem, 'removal')} · ${plural(adds, 'addition')}`;
+}
 function openReview() {
   pause();
-  const list = S.tracks.filter(t => S.decisions[t.uri] === 'remove' && !S.applied[t.uri]);
-  $('rvName').textContent = S.name;
-  $('rvSub').textContent = `${list.length} song${list.length === 1 ? '' : 's'} to move`;
-  $('rvList').innerHTML = list.length ? list.map(t => `<div class="item" data-uri="${esc(t.uri)}">
+  const remList = S.tracks.filter(t => S.decisions[t.uri] === 'remove' && !S.applied[t.uri]);
+  const addList = S.tracks.filter(t => pendingAddTargets(t.uri).length);
+  const row = (t, extra) => `<div class="item" data-uri="${esc(t.uri)}">
       ${t.art ? `<img src="${esc(t.art)}" alt="" loading="lazy">` : '<div class="ph"></div>'}
-      <div class="meta"><div class="t ellipsis">${esc(t.name)}</div><div class="s ellipsis">${esc(t.artist)}${t.copies > 1 ? ` · ${t.copies} copies` : ''}</div></div></div>`).join('')
-    : '<p class="dim pad">Nothing to remove yet. Swipe left on songs you don\'t want.</p>';
+      <div class="meta"><div class="t ellipsis">${esc(t.name)}</div><div class="s ellipsis">${esc(t.artist)}</div>${extra}</div></div>`;
+  $('rvName').textContent = S.name;
+  ['rvAddHead', 'rvAddNote', 'rvAdds'].forEach(id => $(id).classList.toggle('hidden', !addList.length));
+  ['rvRemHead', 'rvRemNote', 'rvList'].forEach(id => $(id).classList.toggle('hidden', !remList.length));
+  $('rvAdds').innerHTML = addList.map(t => row(t, `<div class="to ellipsis">+ ${pendingAddTargets(t.uri).map(p => esc(plName(p))).join(', ')}</div>`)).join('');
+  $('rvList').innerHTML = remList.map(t => row(t, t.copies > 1 ? `<div class="s">${t.copies} copies</div>` : '')).join('');
+  if (!addList.length && !remList.length) $('rvAdds').innerHTML = '<p class="dim">Nothing to apply yet.</p>', $('rvAdds').classList.remove('hidden');
+  // tap an addition row: cancel its unapplied additions (tap again to restore)
+  $('rvAdds').querySelectorAll('.item').forEach(el => {
+    const saved = [...(S.adds[el.dataset.uri] || [])];
+    el.onclick = () => {
+      const off = el.classList.toggle('kept');
+      S.adds[el.dataset.uri] = off ? saved.filter(p => S.addsApplied[el.dataset.uri + '|' + p]) : saved;
+      save(); refreshReviewButton();
+    };
+  });
+  // tap a removal row: keep it instead
   $('rvList').querySelectorAll('.item').forEach(el => el.onclick = () => {
     const kept = el.classList.toggle('kept');
-    S.decisions[el.dataset.uri] = kept ? 'keep' : 'remove'; save();
-    const n = $('rvList').querySelectorAll('.item:not(.kept)').length;
-    $('rvSub').textContent = `${n} song${n === 1 ? '' : 's'} to move`;
-    $('btnApply').disabled = !n; $('btnApply').textContent = `Move ${n} song${n === 1 ? '' : 's'}`;
+    S.decisions[el.dataset.uri] = kept ? 'keep' : 'remove'; save(); refreshReviewButton();
   });
-  $('btnApply').disabled = !list.length;
-  $('btnApply').textContent = `Move ${list.length} song${list.length === 1 ? '' : 's'}`;
+  refreshReviewButton();
   show('review');
 }
 
@@ -398,7 +489,7 @@ function apLog(msg) { const d = document.createElement('div'); d.textContent = m
 async function getHoldingId() {
   let id = LS.get('holding_id');
   if (id) {
-    try { const p = await api('GET', `/playlists/${id}?fields=id,owner(id)`); if (p && p.id) return id; } catch {}
+    try { const p = await api('GET', `/playlists/${id}?fields=id`); if (p && p.id) return id; } catch {}
   }
   me = me || await api('GET', '/me');
   const all = await pageAll('/me/playlists?limit=50');
@@ -412,60 +503,78 @@ async function getHoldingId() {
 }
 const chunks = (arr, n) => Array.from({ length: Math.ceil(arr.length / n) }, (_, i) => arr.slice(i * n, i * n + n));
 
+// Adds songs to a playlist, skipping ones already there, then verifies. Returns the set of verified URIs.
+async function addVerified(pid, uris) {
+  let have = await loadContents(pid, true);
+  const toAdd = uris.filter(u => !have.has(u));
+  for (const c of chunks(toAdd, 100)) await api('POST', `/playlists/${pid}/items`, { uris: c });
+  have = await loadContents(pid, true);
+  return { added: toAdd.length, already: uris.length - toAdd.length, verified: new Set(uris.filter(u => have.has(u))) };
+}
+
 async function applyChanges() {
-  const uris = S.tracks.filter(t => S.decisions[t.uri] === 'remove' && !S.applied[t.uri]).map(t => t.uri);
-  if (!uris.length) return;
+  const remUris = S.tracks.filter(t => S.decisions[t.uri] === 'remove' && !S.applied[t.uri]).map(t => t.uri);
+  const byTarget = new Map();
+  for (const t of S.tracks) for (const pid of pendingAddTargets(t.uri)) {
+    if (!byTarget.has(pid)) byTarget.set(pid, []); byTarget.get(pid).push(t.uri);
+  }
+  if (!remUris.length && !byTarget.size) return;
   show('apply');
   $('apLog').innerHTML = ''; $('apIcon').className = 'logo spin'; $('apIcon').textContent = '↻';
-  $('apTitle').textContent = 'Moving songs…'; $('apMsg').textContent = "Keep the app open until this finishes.";
+  $('apTitle').textContent = 'Applying changes…'; $('apMsg').textContent = 'Keep the app open until this finishes.';
   $('btnApplyDone').classList.add('hidden'); $('btnApplyRetry').classList.add('hidden');
-  let moved = 0;
+  let addOk = 0, addFail = 0, moved = 0, remFail = 0;
   try {
-    // 1. Holding playlist
-    const hid = await getHoldingId();
-    // 2. Add to holding, skipping songs already there (duplicate protection)
-    let hold = await playlistUriCounts(hid);
-    const toAdd = uris.filter(u => !hold.has(u));
-    for (const c of chunks(toAdd, 100)) await api('POST', `/playlists/${hid}/items`, { uris: c });
-    apLog(`Added ${toAdd.length} song(s) to Holding${uris.length - toAdd.length ? ` (${uris.length - toAdd.length} already there)` : ''}.`);
-    // 3. Verify every song is in holding before touching the source
-    hold = await playlistUriCounts(hid);
-    const verified = uris.filter(u => hold.has(u));
-    const missing = uris.filter(u => !hold.has(u));
-    apLog(`Verified ${verified.length} of ${uris.length} in Holding.`);
-    if (missing.length) apLog(`${missing.length} could not be verified and will NOT be removed.`);
-    // 4. Remove verified songs from source (no snapshot_id: with it, Spotify silently ignored removals in testing)
-    let src = await playlistUriCounts(S.pid);
-    let targets = verified.filter(u => src.has(u));
-    const alreadyGone = verified.filter(u => !src.has(u));
-    for (let pass = 0; pass < 4 && targets.length; pass++) {
-      for (const c of chunks(targets, 100)) await api('DELETE', `/playlists/${S.pid}/items`, { items: c.map(uri => ({ uri })) });
-      await sleep(600);
-      src = await playlistUriCounts(S.pid);
-      const still = targets.filter(u => src.has(u));
-      if (pass === 0 && still.length) apLog(`${still.length} song(s) still present (likely duplicates). Removing again…`);
-      targets = still;
+    // 1. Additions (never delete anything)
+    for (const [pid, uris] of byTarget) {
+      const r = await addVerified(pid, uris);
+      for (const u of uris) { if (r.verified.has(u)) { S.addsApplied[u + '|' + pid] = true; addOk++; } else addFail++; }
+      save();
+      apLog(`"${plName(pid)}": added ${r.added}${r.already ? `, ${r.already} already there` : ''}.`);
     }
-    // 5. Record results
-    for (const u of verified) if (!src.has(u)) { S.applied[u] = true; moved++; }
-    save();
-    apLog(`Removed ${moved - alreadyGone.length} song(s) from "${S.name}".${alreadyGone.length ? ` ${alreadyGone.length} were already gone.` : ''}`);
-    const failed = uris.length - moved;
-    if (failed) {
+    // 2. Removals: holding first, verify, then remove from source
+    if (remUris.length) {
+      const hid = await getHoldingId();
+      const h = await addVerified(hid, remUris);
+      const verified = remUris.filter(u => h.verified.has(u));
+      apLog(`Holding: added ${h.added}${h.already ? `, ${h.already} already there` : ''}. Verified ${verified.length} of ${remUris.length}.`);
+      if (verified.length < remUris.length) apLog(`${remUris.length - verified.length} could not be verified and will NOT be removed.`);
+      // No snapshot_id: with it, Spotify silently ignored removals in testing.
+      let src = await playlistUriCounts(S.pid);
+      const alreadyGone = verified.filter(u => !src.has(u)).length;
+      let targets = verified.filter(u => src.has(u));
+      for (let pass = 0; pass < 4 && targets.length; pass++) {
+        for (const c of chunks(targets, 100)) await api('DELETE', `/playlists/${S.pid}/items`, { items: c.map(uri => ({ uri })) });
+        await sleep(600);
+        src = await playlistUriCounts(S.pid);
+        const still = targets.filter(u => src.has(u));
+        if (pass === 0 && still.length) apLog(`${still.length} still present (likely duplicates). Removing again…`);
+        targets = still;
+      }
+      for (const u of verified) if (!src.has(u)) { S.applied[u] = true; moved++; }
+      remFail = remUris.length - moved;
+      save();
+      apLog(`Removed ${moved - alreadyGone} from "${S.name}".${alreadyGone ? ` ${alreadyGone} were already gone.` : ''}`);
+      plContents.set(S.pid, new Set(src.keys()));
+    }
+    const summary = [];
+    if (addOk) summary.push(`${plural(addOk, 'addition')}`);
+    if (moved) summary.push(`${moved} moved to Holding`);
+    if (addFail || remFail) {
       $('apIcon').className = 'logo bad'; $('apIcon').textContent = '!';
-      $('apTitle').textContent = `${moved} moved, ${failed} not moved`;
-      $('apMsg').textContent = 'Nothing was deleted without a verified copy in Holding. You can try again safely.';
+      $('apTitle').textContent = `${addFail + remFail} change${addFail + remFail === 1 ? '' : 's'} didn't go through`;
+      $('apMsg').textContent = 'Nothing was removed without a verified copy in Holding. Trying again is safe.';
       $('btnApplyRetry').classList.remove('hidden');
     } else {
       $('apIcon').className = 'logo ok'; $('apIcon').textContent = '✓';
-      $('apTitle').textContent = `${moved} song${moved === 1 ? '' : 's'} moved`;
-      $('apMsg').textContent = `They're safe in "${HOLDING_NAME}" if you change your mind.`;
+      $('apTitle').textContent = summary.join(' · ') || 'Done';
+      $('apMsg').textContent = moved ? `Removed songs are safe in "${HOLDING_NAME}" if you change your mind.` : 'All done.';
     }
   } catch (e) {
     save();
     $('apIcon').className = 'logo bad'; $('apIcon').textContent = '!';
     $('apTitle').textContent = 'Stopped';
-    $('apMsg').textContent = `${e.message} Your songs are safe: removal only happens after they're verified in Holding. Try again to resume.`;
+    $('apMsg').textContent = `${e.message} Nothing is removed until it's verified in Holding. Try again to resume.`;
     $('btnApplyRetry').classList.remove('hidden');
   }
   $('btnApplyDone').classList.remove('hidden');
@@ -483,8 +592,11 @@ $('btnBack').onclick = () => { pause(); S = null; loadPicker(); };
 $('btnReview').onclick = openReview;
 $('btnReviewBack').onclick = () => { show('swipe'); renderCards(); };
 $('btnApply').onclick = () => {
-  const n = S.tracks.filter(t => S.decisions[t.uri] === 'remove' && !S.applied[t.uri]).length;
-  if (confirm(`Move ${n} song${n === 1 ? '' : 's'} from "${S.name}" to "${HOLDING_NAME}"?`)) applyChanges();
+  const { rem, adds } = reviewCounts();
+  const parts = [];
+  if (adds) parts.push(`add ${plural(adds, 'song')} to other playlists`);
+  if (rem) parts.push(`move ${plural(rem, 'song')} from "${S.name}" to "${HOLDING_NAME}"`);
+  if (confirm(parts.join(' and ').replace(/^./, c => c.toUpperCase()) + '?')) applyChanges();
 };
 $('btnApplyRetry').onclick = applyChanges;
 $('btnApplyDone').onclick = () => { show('swipe'); renderCards(); };
