@@ -132,3 +132,6 @@ button.pill { background:var(--card); padding:8px 14px; border-radius:99px; font
 .opt.on { border-color:var(--green); }
 .opt.on .box { background:var(--green); border-color:var(--green); }
 .opt .otext { display:flex; flex-direction:column; min-width:0; }
+
+.item.mg .pill { flex:none; font-size:13px; padding:8px 12px; }
+#btnMergeOpen { background:var(--card); }

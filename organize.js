@@ -1,10 +1,9 @@
 // Music Manager: Organize mode.
-// Loaded after app.js and reuses its helpers (api, pageAll, entryTrack, addVerified, owned, me, LS, $, esc, show, toast, plural).
-// Browsing and picking only read from Spotify; picks are a local draft on this device.
-// The only write is orgApply: it COPIES drafted songs into playlists (via addVerified) after you confirm. It never removes or deletes.
+// Loaded after app.js and reuses its helpers (api, pageAll, entryTrack, addVerified, removeAllCopies, getFreeAgentsId,
+// isKept, isInboxName, owned, me, LS, $, esc, show, toast, plural).
+// Plan: (1) Merge every playlist that isn't kept into Free Agents, (2) organize Free Agents into kept playlists.
+// Rule everywhere: a song is only taken out of a playlist after its copy is verified somewhere else.
 
-const FREE_AGENTS_NAME = 'Free Agents';
-const ORG_FIRST_SOURCE = '🥸';
 // Editable naming proposals, shown as hints only. Nothing is renamed from here.
 const NAME_PROPOSALS = {
   'João Félix': 'Zeo Gold', 'Yaya Touré': 'Dragonzord Radio', 'Sergio Busquets': 'Galaxy Glide',
@@ -72,39 +71,42 @@ let orgPlaylists = [];   // all owned playlists with counts, for the source pick
 const orgDraftKey = pid => 'org_draft_' + pid;
 const orgDraft = () => LS.get(orgDraftKey(O.src.id)) || {};
 const orgSaveDraft = d => LS.set(orgDraftKey(O.src.id), d);
-// Matches "Free Agents" plus anything after it ("Free Agents (Unassigned)", emoji in front, any capitalization).
-const isInboxName = n => /^[^\p{L}\p{N}]*free\s*agents\b/iu.test((n || '').trim());
 const freeAgents = () => orgPlaylists.find(p => p.name === FREE_AGENTS_NAME) || orgPlaylists.find(p => isInboxName(p.name));
 const isInbox = p => !!p && freeAgents()?.id === p.id;
+
+async function orgLoadPlaylists() {
+  me = me || await api('GET', '/me');
+  const all = await pageAll('/me/playlists?limit=50');
+  orgPlaylists = all.filter(p => p.owner?.id === me.id && !isTestName(p.name))
+    .map(p => ({ id: p.id, name: p.name, total: (p.items || p.tracks || {}).total ?? null, public: p.public,
+                 img: (p.images || [])[0]?.url || '' }));
+}
+const orgRow = (p, tag) => `<div class="item" data-id="${esc(p.id)}">
+    ${p.img ? `<img src="${esc(p.img)}" alt="" loading="lazy">` : '<div class="ph"></div>'}
+    <div class="meta"><div class="t ellipsis">${esc(p.name)}</div>
+    <div class="s">${p.total != null ? plural(p.total, 'song') : ''}${NAME_PROPOSALS[p.name] ? ' · idea: ' + esc(NAME_PROPOSALS[p.name]) : ''}</div></div>
+    ${tag ? `<span class="tag">${tag}</span>` : ''}</div>`;
 
 async function orgOpenPicker() {
   show('orgsrc');
   $('orgSrcList').innerHTML = '<p class="dim pad">Loading…</p>';
   try {
-    me = me || await api('GET', '/me');
-    const all = await pageAll('/me/playlists?limit=50');
-    orgPlaylists = all.filter(p => p.owner?.id === me.id && p.name !== HOLDING_NAME && !isTestName(p.name))
-      .map(p => ({ id: p.id, name: p.name, total: (p.items || p.tracks || {}).total ?? null, public: p.public,
-                   img: (p.images || [])[0]?.url || '' }));
-    const emoji = orgPlaylists.filter(p => isEmojiOnly(p.name))
-      .sort((a, b) => (b.name === ORG_FIRST_SOURCE) - (a.name === ORG_FIRST_SOURCE));
-    const emojiFull = emoji.filter(p => p.total !== 0), emojiEmpty = emoji.filter(p => p.total === 0);
-    const others = orgPlaylists.filter(p => !isEmojiOnly(p.name) && !isInbox(p));
-    const row = p => `<div class="item" data-id="${esc(p.id)}">
-        ${p.img ? `<img src="${esc(p.img)}" alt="" loading="lazy">` : '<div class="ph"></div>'}
-        <div class="meta"><div class="t ellipsis">${esc(p.name)}</div>
-        <div class="s">${p.total != null ? plural(p.total, 'song') : ''}${NAME_PROPOSALS[p.name] ? ' · idea: ' + esc(NAME_PROPOSALS[p.name]) : ''}${isInbox(p) ? ' · review inbox' : ''}</div></div>
-        ${p.name === ORG_FIRST_SOURCE ? '<span class="tag">Start here</span>' : ''}${isInbox(p) ? '<span class="tag">Sort me</span>' : ''}</div>`;
+    await orgLoadPlaylists();
     const fa = freeAgents();
+    const kept = orgPlaylists.filter(isKept);
+    const merge = orgPlaylists.filter(p => !isKept(p) && !isInbox(p));
+    const toMerge = merge.filter(p => p.total !== 0);
     $('orgSrcList').innerHTML =
-      `<p class="dim tiny">Nothing in Spotify changes until you tap Apply and confirm. Organize only copies songs; it never removes them.</p>`
-      + (fa ? (fa.public ? `<p class="tiny warnline">"${esc(fa.name)}" is public. The review inbox is meant to be private.</p>` : '')
-            : `<p class="tiny warnline">No playlist named "${FREE_AGENTS_NAME}" was found, so there is no review inbox yet.</p>`)
-      + (fa ? `<h3 class="sec">Review inbox</h3>` + row(fa) : '')
-      + `<h3 class="sec">Emoji playlists (can be retired)</h3>` + (emojiFull.map(row).join('') || '<p class="dim tiny">None found.</p>')
-      + (emojiEmpty.length ? `<h3 class="sec">Empty emoji playlists</h3><p class="dim tiny">Nothing to move. Delete them in Spotify whenever you like.</p>` + emojiEmpty.map(row).join('') : '')
-      + `<h3 class="sec">Kept playlists</h3>` + others.map(row).join('');
+      (fa && fa.public ? `<p class="tiny warnline">"${esc(fa.name)}" is public. Make it private in Spotify if you'd like.</p>` : '')
+      + `<h3 class="sec">Step 1 · Merge into Free Agents</h3>`
+      + `<button id="btnMergeOpen" class="opt"><span class="otext"><span>${toMerge.length ? `Merge ${plural(toMerge.length, 'playlist')} into Free Agents` : 'Check the merge'}</span>
+         <span class="tiny dim">Everything that isn't a kept playlist. You'll see the full plan before anything changes.</span></span></button>`
+      + `<h3 class="sec">Step 2 · Organize Free Agents</h3>`
+      + (fa ? orgRow(fa, 'Sort me') : `<p class="dim tiny">No Free Agents playlist yet. The merge creates a private one.</p>`)
+      + `<h3 class="sec">Kept playlists</h3>` + (kept.map(p => orgRow(p)).join('') || '<p class="dim tiny">None found.</p>')
+      + (merge.length ? `<h3 class="sec">Not kept (merge into Free Agents)</h3>` + merge.map(p => orgRow(p, p.total === 0 ? 'Empty' : '')).join('') : '');
     $('orgSrcList').querySelectorAll('.item').forEach(el => el.onclick = () => orgOpen(el.dataset.id));
+    $('btnMergeOpen').onclick = () => orgMergeOpen();
   } catch (e) { $('orgSrcList').innerHTML = `<p class="dim pad">Couldn't load playlists: ${esc(e.message)}</p>`; }
 }
 
@@ -113,9 +115,10 @@ async function orgOpen(pid, force) {
   show('organize');
   $('orgTitle').textContent = src.name;
   $('orgSummary').innerHTML = ''; $('orgFilters').innerHTML = '';
-  const homes = orgPlaylists.filter(p => p.id !== pid && (!isEmojiOnly(p.name)))
+  // Homes = kept playlists, plus Free Agents when looking at a playlist that will be merged.
+  const homes = orgPlaylists.filter(p => p.id !== pid && (isKept(p) || (isInbox(p) && !isKept(src))))
     .map(p => ({ ...p, inbox: isInbox(p) }));
-  const emojiOthers = orgPlaylists.filter(p => p.id !== pid && isEmojiOnly(p.name));
+  const emojiOthers = orgPlaylists.filter(p => p.id !== pid && !isKept(p) && !isInbox(p));
   const toRead = [src, ...homes, ...emojiOthers];
   try {
     let i = 0;
@@ -126,8 +129,8 @@ async function orgOpen(pid, force) {
   } catch (e) { $('orgList').innerHTML = `<p class="dim pad">Couldn't read playlists: ${esc(e.message)}</p>`; return; }
 
   const srcIx = orgIdx.get(pid);
-  const emojiSource = isEmojiOnly(src.name);
   const inboxSource = isInbox(src);
+  const emojiSource = !inboxSource && !isKept(src);   // a playlist that will be merged
   const seen = new Set(), rows = [];
   for (const x of srcIx.entries) {
     const key = x.uri || ('#' + rows.length);
@@ -189,13 +192,12 @@ function orgReadiness() {
 function orgRender() {
   const d = orgDraft(), rd = orgReadiness();
   const st = O.inboxSource
-    ? (rd.total === 0 ? '<b class="ok">Inbox empty.</b>'
-      : `<b>${plural(rd.home, "song")} already in a playlist</b>, so ${rd.home === 1 ? "it doesn" : "they don"}'t need to stay in Free Agents. <b>${rd.needs} true free agent${rd.needs === 1 ? "" : "s"}</b> (in no playlist yet), fine to stay or file now${rd.planned ? ` (${rd.planned} picked in your draft, not applied)` : ''}.`)
+    ? (rd.total === 0 ? '<b class="ok">Free Agents is empty.</b>'
+      : `Pick playlists for a song and Apply: it's copied there, checked, then taken out of Free Agents.${rd.home ? ` <b>${plural(rd.home, 'song')} already in a kept playlist</b> will also leave Free Agents on Apply.` : ''}${rd.planned ? ` ${rd.planned} picked, not applied yet.` : ''}`)
     : O.emojiSource
     ? (rd.total === 0 ? '<b>Empty.</b> Nothing to move. You can delete it in Spotify.'
-      : rd.ready ? '<b class="ok">Ready to retire.</b> Every song already has a home. Deleting it is up to you.'
-      : `<b class="warnc">Not ready to retire.</b> ${rd.needs} without a home${rd.planned ? ` (${rd.planned} planned in your draft, not applied)` : ''}${rd.flagged ? `, ${rd.flagged} flagged` : ''}.`)
-    : 'This is a kept playlist. Use this to see where its songs also live and pick extra homes.';
+      : `This playlist isn't kept. <b>Step 1 (Merge)</b> sends its ${rd.needs} unfiled songs to Free Agents and takes out the ${rd.home} already filed.`)
+    : 'This is a kept playlist. See where its songs also live and copy them to more playlists.';
   $('orgSummary').innerHTML = `<div class="sumcard">
       <div class="tiny dim">${plural(rd.total, 'song')} · ${rd.home} already filed${O.emojiSource ? ` · ${rd.needs} need a home` : O.inboxSource ? ` · ${rd.needs} true free agent${rd.needs === 1 ? '' : 's'}` : ''} · ${rd.flagged} flagged</div>
       <div>${st}</div></div>`;
@@ -207,7 +209,7 @@ function orgRender() {
   const list = O.rows.filter(r => O.filter === 'all' || r.status === O.filter);
   $('orgList').innerHTML = list.map(r => {
     const picks = d[r.key] || [];
-    const line = r.status === 'home' ? `<div class="s ellipsis">✓ In ${r.inHomes.map(p => esc(orgName(p))).join(', ')}${O.inboxSource ? ' · can leave Free Agents' : ''}</div>`
+    const line = r.status === 'home' ? `<div class="s ellipsis">✓ In ${r.inHomes.map(p => esc(orgName(p))).join(', ')}${O.inboxSource ? ' · leaves Free Agents on Apply' : ''}</div>`
       : r.status === 'flag' ? `<div class="s warnc ellipsis">⚠ ${esc(r.flag)}</div>`
       : r.status === 'needs' && O.inboxSource ? `<div class="s ellipsis">Free agent: in no playlist yet</div>`
       : r.status === 'needs' ? `<div class="s warnc ellipsis">No home yet${r.inEmoji.length ? ' (also in ' + r.inEmoji.map(p => esc(orgName(p))).join(' ') + ')' : ''}</div>`
@@ -220,7 +222,8 @@ function orgRender() {
   }).join('') || '<p class="dim pad">Nothing here.</p>';
   $('orgList').querySelectorAll('.item').forEach(el => el.onclick = () => orgSheet(el.dataset.key));
   const total = Object.values(d).reduce((a, v) => a + v.length, 0);
-  $('btnOrgBatch').textContent = total ? `Preview batch (${total})` : 'Preview batch';
+  const extra = O.inboxSource ? orgFiledInFA().length : 0;
+  $('btnOrgBatch').textContent = total + extra ? `Preview batch (${total + extra})` : 'Preview batch';
   $('btnOrgClear').disabled = !total;
 }
 
@@ -241,11 +244,9 @@ function orgSheet(key) {
   if (r.copies > 1) html += `<p class="tiny dim">In this playlist ${r.copies}×.</p>`;
   if (r.inHomes.length) html += `<h4>Already in</h4>` + r.inHomes.map(p => `<div class="has tiny">✓ ${esc(orgLabel(p))}</div>`).join('');
   if (canPick) {
-    if (O.emojiSource && !r.inHomes.length && fa) html += `<h4>Review inbox</h4>` + opt(fa.id, 'Decide later in the swipe flow');
     if (r.suggest.length) html += `<h4>Might fit</h4><p class="tiny dim">Based only on other songs by the same artist already there.</p>`
       + r.suggest.map(s => opt(s.id, `${plural(s.n, 'song')} by this artist${prop(s.id) ? ' · ' + prop(s.id) : ''}`)).join('');
     html += `<h4>${r.suggest.length ? 'Other playlists' : 'Playlists'}</h4>` + others.map(h => opt(h.id, prop(h.id))).join('');
-    if (!O.emojiSource && fa && !r.inHomes.includes(fa.id) && !others.includes(fa)) html += opt(fa.id, 'Review inbox');
   } else html += `<p class="tiny dim">This item can't be copied with the Spotify API, so there are no destinations to pick.</p>`;
   $('orgSheetBody').innerHTML = html;
   $('orgSheetBody').querySelectorAll('.opt').forEach(b => b.onclick = () => {
@@ -270,10 +271,13 @@ function orgBatch() {
   const sec = [...by].map(([pid, rs]) => `<h4>+ ${esc(orgLabel(pid))} (${rs.length})</h4>`
     + rs.map(r => `<div class="tiny">${esc(r.name)} <span class="dim">· ${esc(r.artist)}</span></div>`).join('')).join('');
   $('orgBatchBody').innerHTML = (sec || '<p class="dim">No songs picked yet.</p>')
-    + `<p class="tiny dim">Track additions only. Copies, never moves: nothing is removed from "${esc(O.src.name)}". Renames and descriptions will be a separate list.</p>`
+    + (O.inboxSource ? `<p class="tiny dim">Each song is copied, checked, then taken out of Free Agents.${orgFiledInFA().length ? ` ${plural(orgFiledInFA().length, 'song')} already in a kept playlist also leave Free Agents.` : ''}</p>`
+                     : `<p class="tiny dim">Copies only: nothing is removed from "${esc(O.src.name)}".</p>`)
     ;
-  $('btnOrgApply').classList.toggle('hidden', !sec);
-  $('btnOrgApply').textContent = sec ? `Apply: copy ${plural(orgPendingCount(), 'song')}` : 'Apply';
+  const can = sec || (O.inboxSource && orgFiledInFA().length);
+  $('btnOrgApply').classList.toggle('hidden', !can);
+  $('btnOrgApply').textContent = 'Apply';
+  if (!sec && can) $('orgBatchBody').innerHTML = `<p>${plural(orgFiledInFA().length, 'song')} in Free Agents ${orgFiledInFA().length === 1 ? 'is' : 'are'} already in a kept playlist and will be taken out of Free Agents.</p>`;
   $('orgBatch').classList.remove('hidden');
 }
 function orgClear() {
@@ -284,10 +288,16 @@ function orgClear() {
 // ---------- apply: copy drafted songs into playlists ----------
 const SWIPE_APPLY_BTNS = [$('btnApplyDone').onclick, $('btnApplyRetry').onclick]; // app.js wired these first
 const orgPendingCount = () => Object.values(orgDraft()).reduce((a, v) => a + v.length, 0);
+// Songs in Free Agents that already sit in a kept playlist: not free agents, they leave on Apply.
+const orgFiledInFA = () => O && O.inboxSource ? O.rows.filter(r => r.status === 'home' && r.uri) : [];
 function orgApplyConfirm() {
-  const d = orgDraft(), dests = new Set(Object.values(d).flat()), n = orgPendingCount();
-  if (!n) return;
-  const ok = confirm(`Copy ${plural(n, 'song')} into ${plural(dests.size, 'playlist')}?\n\nNothing is removed from "${O.src.name}" or anywhere else.`);
+  const d = orgDraft(), dests = new Set(Object.values(d).flat()), n = orgPendingCount(), filed = orgFiledInFA().length;
+  if (!n && !filed) return;
+  const songs = Object.keys(d).length;
+  const msg = O.inboxSource
+    ? `${songs ? `Copy ${plural(songs, 'song')} into ${plural(dests.size, 'playlist')}, check them, then take them out of Free Agents.` : ''}${filed ? `${songs ? '\n\n' : ''}Take ${plural(filed, 'song')} that are already in a kept playlist out of Free Agents.` : ''}`
+    : `Copy ${plural(n, 'song')} into ${plural(dests.size, 'playlist')}?\n\nNothing is removed from "${O.src.name}".`;
+  const ok = confirm(msg);
   pinViewport();
   if (ok) orgApply();
 }
@@ -301,12 +311,13 @@ async function orgApply() {
   $('orgBatch').classList.add('hidden');
   show('apply');
   $('apLog').innerHTML = ''; $('apIcon').className = 'logo spin'; $('apIcon').textContent = '↻';
-  $('apTitle').textContent = 'Copying songs…'; $('apMsg').textContent = 'Keep the app open until this finishes.';
+  $('apTitle').textContent = 'Applying…'; $('apMsg').textContent = 'Keep the app open until this finishes.';
   $('btnApplyDone').classList.add('hidden'); $('btnApplyRetry').classList.add('hidden');
   // The apply screen is shared with the swipe flow: point its buttons here, give them back on Done.
   $('btnApplyRetry').onclick = orgApply;
   $('btnApplyDone').onclick = () => { $('btnApplyDone').onclick = SWIPE_APPLY_BTNS[0]; $('btnApplyRetry').onclick = SWIPE_APPLY_BTNS[1]; orgOpen(src.id); };
-  let ok = 0, fail = 0;
+  let ok = 0, fail = 0, out = 0, outFail = 0;
+  const picked = Object.keys(d);
   for (const [pid, uris] of byTarget) {
     try {
       const r = await addVerified(pid, uris);   // re-reads the playlist, adds only missing songs, re-reads to verify
@@ -321,20 +332,166 @@ async function orgApply() {
       apLog(`"${orgName(pid)}": copied ${r.added}${r.already ? `, ${r.already} already there` : ''}${missing ? `, ${missing} NOT confirmed` : ''}.`);
     } catch (e) { fail += uris.length; apLog(`"${orgName(pid)}": failed (${e.message}). Nothing was copied there that I could confirm.`); }
   }
-  if (fail) {
+  // Free Agents: a song leaves only when ALL its picked copies are verified (it's no longer in the draft),
+  // or when it was already in a kept playlist.
+  if (O.inboxSource) {
+    const dd = orgDraft();
+    const leaving = [...new Set([...picked.filter(k => !dd[k]), ...orgFiledInFA().map(r => r.uri)])];
+    if (leaving.length) {
+      try {
+        const g = await removeAllCopies(src.id, leaving);
+        out = leaving.filter(u => g.gone.has(u)).length; outFail = leaving.length - out;
+        orgIdx.delete(src.id);
+        apLog(`Free Agents: took out ${out}${outFail ? `, ${outFail} NOT confirmed` : ''}.`);
+      } catch (e) { outFail = leaving.length; apLog(`Free Agents: couldn't take songs out (${e.message}). Their copies are safe.`); }
+    }
+  }
+  if (fail || outFail) {
     $('apIcon').className = 'logo bad'; $('apIcon').textContent = '!';
-    $('apTitle').textContent = `${fail} ${fail === 1 ? 'copy' : 'copies'} didn't go through`;
-    $('apMsg').textContent = `${ok} confirmed. Unconfirmed songs stay in your draft. Trying again is safe: songs already there are skipped, never doubled.`;
+    $('apTitle').textContent = `${fail + outFail} change${fail + outFail === 1 ? '' : 's'} didn't go through`;
+    $('apMsg').textContent = `${ok} copies confirmed. Unconfirmed songs stay in your draft and in Free Agents. Trying again is safe: nothing is doubled.`;
     $('btnApplyRetry').classList.remove('hidden');
   } else {
     $('apIcon').className = 'logo ok'; $('apIcon').textContent = '✓';
-    $('apTitle').textContent = `Copied ${plural(ok, 'song')}`;
-    $('apMsg').textContent = 'Every copy was checked in Spotify afterward. Nothing was removed.';
+    $('apTitle').textContent = [ok ? `Copied ${plural(ok, 'song')}` : '', out ? `${out} out of Free Agents` : ''].filter(Boolean).join(' · ') || 'Done';
+    $('apMsg').textContent = O.inboxSource ? 'Every copy was checked before anything left Free Agents.' : 'Every copy was checked in Spotify afterward. Nothing was removed.';
+  }
+  $('btnApplyDone').classList.remove('hidden');
+}
+
+// ---------- Step 1: merge every non-kept playlist into Free Agents ----------
+// Songs already in a kept playlist are not free agents: they are just taken out of the old playlist (and out of Free Agents).
+// Everything else is copied into Free Agents, verified, then taken out of the old playlist. Playlists are never deleted.
+let M = null;
+async function orgMergeRead(force) {
+  if (!orgPlaylists.length) await orgLoadPlaylists();
+  const fa = freeAgents();
+  const list = orgPlaylists.slice();
+  let i = 0;
+  for (const p of list) { $('mgList').innerHTML = `<p class="dim pad">Reading ${++i} of ${list.length}: ${esc(p.name)}…</p>`; await orgIndex(p.id, force); }
+  M = { fa };
+}
+function orgMergePlan() {
+  const fa = freeAgents();
+  const kept = orgPlaylists.filter(isKept), sources = orgPlaylists.filter(p => !isKept(p) && !isInbox(p));
+  const keptUris = new Set(); kept.forEach(p => orgIdx.get(p.id).uris.forEach(u => keptUris.add(u)));
+  const faIx = fa ? orgIdx.get(fa.id) : null;
+  const toFA = new Set(), per = [];
+  let filed = 0, already = 0, stays = 0;
+  for (const p of sources) {
+    const c = { p, toFA: 0, filed: 0, already: 0, stays: 0 }, seen = new Set();
+    for (const x of orgIdx.get(p.id).entries) {
+      if (!x.uri || x.kind === 'local' || x.kind === 'episode') { c.stays++; continue; }
+      if (seen.has(x.uri)) continue; seen.add(x.uri);
+      if (keptUris.has(x.uri) || (x.alt && keptUris.has(x.alt))) c.filed++;
+      else if (faIx && faIx.uris.has(x.uri)) c.already++;
+      else { c.toFA++; toFA.add(x.uri); }
+    }
+    filed += c.filed; already += c.already; stays += c.stays; per.push(c);
+  }
+  const faOut = faIx ? [...new Set(faIx.entries.filter(x => x.uri && (keptUris.has(x.uri) || (x.alt && keptUris.has(x.alt)))).map(x => x.uri))] : [];
+  return { fa, kept, sources, per, toFA: [...toFA], filed, already, stays, faOut };
+}
+function orgMergeRender() {
+  const P = orgMergePlan();
+  const active = P.per.filter(c => c.toFA + c.filed + c.already + c.stays > 0);
+  const row = (p, sub, btn) => `<div class="item mg"><div class="meta"><div class="t ellipsis">${esc(p.name)}</div><div class="s">${sub}</div></div>
+      <button class="pill" data-toggle="${esc(p.id)}">${btn}</button></div>`;
+  $('mgList').innerHTML = `<div class="sumcard">
+      <div><b>${plural(P.toFA.length, 'song')}</b> copied into Free Agents${P.fa ? '' : ' (a new private playlist)'}.</div>
+      <div class="tiny dim">${P.filed} already in a kept playlist: they just leave the old playlists.${P.already ? ` ${P.already} already in Free Agents.` : ''}${P.faOut.length ? ` ${plural(P.faOut.length, 'song')} in Free Agents ${P.faOut.length === 1 ? 'is' : 'are'} already in a kept playlist and will leave Free Agents.` : ''}${P.stays ? ` ${P.stays} local file${P.stays === 1 ? '' : 's'}/episode${P.stays === 1 ? '' : 's'} can't be copied and will stay where ${P.stays === 1 ? 'it is' : 'they are'}.` : ''}</div>
+      <div class="tiny dim">Then ${plural(active.length, 'playlist')} below will be empty. Delete them in Spotify when you're ready.</div></div>`
+    + `<h3 class="sec">Merge into Free Agents (${P.sources.length})</h3>`
+    + (P.per.map(c => row(c.p, c.toFA + c.filed + c.already + c.stays === 0 ? 'Empty' : `${c.toFA} to Free Agents · ${c.filed + c.already} already filed${c.stays ? ` · ${c.stays} stay` : ''}`, 'Keep instead')).join('') || '<p class="dim tiny">Nothing to merge.</p>')
+    + `<h3 class="sec">Kept, not touched (${P.kept.length})</h3>`
+    + P.kept.map(p => row(p, plural(orgIdx.get(p.id).entries.length, 'song'), 'Merge instead')).join('');
+  $('mgList').querySelectorAll('[data-toggle]').forEach(b => b.onclick = () => {
+    const p = orgPlaylists.find(x => x.id === b.dataset.toggle); const o = LS.get('kept_override') || {};
+    o[p.id] = !isKept(p); LS.set('kept_override', o); orgMergeRender();
+  });
+  const work = P.toFA.length + P.faOut.length + P.per.reduce((a, c) => a + c.filed + c.already, 0);
+  $('btnMergeGo').disabled = !work;
+  $('btnMergeGo').textContent = work ? 'Merge into Free Agents' : 'Nothing to merge';
+}
+async function orgMergeOpen() {
+  show('merge'); $('btnMergeGo').disabled = true;
+  try { await orgMergeRead(true); orgMergeRender(); }
+  catch (e) { $('mgList').innerHTML = `<p class="dim pad">Couldn't read playlists: ${esc(e.message)}</p>`; }
+}
+function orgMergeConfirm() {
+  const P = orgMergePlan();
+  const names = P.per.filter(c => c.toFA + c.filed + c.already).map(c => c.p.name);
+  const ok = confirm(`Copy ${plural(P.toFA.length, 'song')} into Free Agents, check them, then empty these playlists:\n\n${names.join(', ')}\n\n`
+    + `Songs already in your kept playlists aren't copied, just taken out.${P.faOut.length ? ` ${plural(P.faOut.length, 'song')} also leave Free Agents.` : ''} No playlist is deleted.`);
+  pinViewport();
+  if (ok) orgMergeRun();
+}
+async function orgMergeRun() {
+  show('apply');
+  $('apLog').innerHTML = ''; $('apIcon').className = 'logo spin'; $('apIcon').textContent = '↻';
+  $('apTitle').textContent = 'Merging into Free Agents…'; $('apMsg').textContent = 'Keep the app open until this finishes.';
+  $('btnApplyDone').classList.add('hidden'); $('btnApplyRetry').classList.add('hidden');
+  $('btnApplyRetry').onclick = orgMergeRun;
+  $('btnApplyDone').onclick = () => { $('btnApplyDone').onclick = SWIPE_APPLY_BTNS[0]; $('btnApplyRetry').onclick = SWIPE_APPLY_BTNS[1]; orgIdx.clear(); orgOpenPicker(); };
+  let bad = 0, copied = 0, emptied = 0, outFA = 0;
+  try {
+    apLog('Reading your playlists fresh…');
+    await orgLoadPlaylists();
+    for (const p of orgPlaylists) await orgIndex(p.id, true);
+    const P = orgMergePlan();
+    const faId = P.fa ? P.fa.id : await getFreeAgentsId();
+    // 1. Copy into Free Agents, verified
+    let faNow;
+    if (P.toFA.length) {
+      const r = await addVerified(faId, P.toFA);
+      copied = r.verified.size; bad += P.toFA.length - copied;
+      apLog(`Free Agents: added ${r.added}${r.already ? `, ${r.already} already there` : ''}. Verified ${copied} of ${P.toFA.length}.`);
+    }
+    faNow = await loadContents(faId, true);
+    // 2. Fresh look at kept playlists, so removals rely on what Spotify has right now
+    const keptNow = new Set();
+    for (const p of P.kept) (await loadContents(p.id, true)).forEach(u => keptNow.add(u));
+    // 3. Empty each merged playlist, but only songs verified in Free Agents or a kept playlist
+    for (const c of P.per) {
+      const uris = [...new Set(orgIdx.get(c.p.id).entries.filter(x => x.uri && x.kind !== 'local' && x.kind !== 'episode').map(x => x.uri))];
+      const safe = uris.filter(u => faNow.has(u) || keptNow.has(u));
+      const unsafe = uris.length - safe.length;
+      if (!safe.length) { if (unsafe) { bad += unsafe; apLog(`"${c.p.name}": ${unsafe} not verified anywhere, left in place.`); } continue; }
+      try {
+        const g = await removeAllCopies(c.p.id, safe);
+        const n = safe.filter(u => g.gone.has(u)).length; emptied += n; bad += safe.length - n + unsafe;
+        apLog(`"${c.p.name}": took out ${n}${safe.length - n ? `, ${safe.length - n} still there` : ''}${unsafe ? `, ${unsafe} left (not verified)` : ''}${c.stays ? `, ${c.stays} local/episode stay` : ''}.`);
+      } catch (e) { bad += safe.length; apLog(`"${c.p.name}": failed (${e.message}). Left as is.`); }
+    }
+    // 4. Songs in Free Agents that already live in a kept playlist leave Free Agents
+    const faOut = [...faNow].filter(u => keptNow.has(u));
+    if (faOut.length) {
+      const g = await removeAllCopies(faId, faOut);
+      outFA = faOut.filter(u => g.gone.has(u)).length; bad += faOut.length - outFA;
+      apLog(`Free Agents: took out ${outFA} already in kept playlists.`);
+    }
+    if (bad) {
+      $('apIcon').className = 'logo bad'; $('apIcon').textContent = '!';
+      $('apTitle').textContent = `${bad} change${bad === 1 ? '' : 's'} didn't go through`;
+      $('apMsg').textContent = 'Nothing was taken out of a playlist without a verified copy. Trying again is safe.';
+      $('btnApplyRetry').classList.remove('hidden');
+    } else {
+      $('apIcon').className = 'logo ok'; $('apIcon').textContent = '✓';
+      $('apTitle').textContent = `Merged: ${plural(copied, 'song')} in Free Agents`;
+      $('apMsg').textContent = `${emptied} taken out of old playlists${outFA ? `, ${outFA} out of Free Agents` : ''}. Next: organize Free Agents.`;
+    }
+  } catch (e) {
+    $('apIcon').className = 'logo bad'; $('apIcon').textContent = '!';
+    $('apTitle').textContent = 'Stopped';
+    $('apMsg').textContent = `${e.message} Nothing is taken out without a verified copy. Try again to resume.`;
+    $('btnApplyRetry').classList.remove('hidden');
   }
   $('btnApplyDone').classList.remove('hidden');
 }
 
 // ---------- wiring ----------
+$('btnMergeBack').onclick = () => orgOpenPicker();
+$('btnMergeGo').onclick = orgMergeConfirm;
 $('btnOrganize').onclick = orgOpenPicker;
 $('btnOrgSrcBack').onclick = () => loadPicker();
 $('btnOrgBack').onclick = () => { O = null; orgOpenPicker(); };

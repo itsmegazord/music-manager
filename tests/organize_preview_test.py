@@ -1,3 +1,5 @@
+# End-to-end test of Music Manager against a fake Spotify (no real account touched).
+# Run: python3 -I tests/organize_preview_test.py <repo dir> <screenshot dir>
 import json, re, sys, pathlib
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright
@@ -6,57 +8,59 @@ REPO = pathlib.Path(sys.argv[1])
 SHOTS = pathlib.Path(sys.argv[2]); SHOTS.mkdir(exist_ok=True)
 BASE = 'https://itsmegazord.github.io/music-manager/'
 
-def T(id, name, artist, aid, playable=True, linked=None):
-    t = {'type': 'track', 'id': id, 'uri': f'spotify:track:{id}', 'name': name,
-         'artists': [{'id': aid, 'name': artist}], 'album': {'name': 'Alb', 'images': [], 'release_date': '2010'},
-         'duration_ms': 200000, 'is_playable': playable}
-    if linked: t['linked_from'] = {'uri': f'spotify:track:{linked}'}
-    return {'item': t, 'is_local': False, 'added_at': '2024-01-01T00:00:00Z'}
+def T(id, name, artist, aid, playable=True):
+    return {'item': {'type': 'track', 'id': id, 'uri': f'spotify:track:{id}', 'name': name,
+            'artists': [{'id': aid, 'name': artist}], 'album': {'name': 'Alb', 'images': [], 'release_date': '2010'},
+            'duration_ms': 200000, 'is_playable': playable}, 'is_local': False, 'added_at': '2024-01-01T00:00:00Z'}
 LOCAL = {'item': {'type': 'track', 'uri': 'spotify:local:x:y:Mixtape:200', 'name': 'Mixtape', 'artists': [{'name': 'Me'}], 'album': {}}, 'is_local': True}
 
-A = T('A', 'Filed Song', 'Artist Q', 'q')
-D = T('D', 'Fits Two', 'Artist X', 'x')
-F1 = T('F1', 'Song F - 2011 Remaster', 'Artist Z', 'z')
-F2 = T('F2', 'Song F', 'Artist Z', 'z')
-G = T('G', 'Emoji Only', 'Artist N', 'n')
-E = T('E', 'In Inbox', 'Artist E', 'e')
-U = T('U', 'Gone Song', 'Artist U', 'u', playable=False)
+A = T('A', 'Filed Song', 'Artist Q', 'q'); D = T('D', 'Fits Two', 'Artist X', 'x')
+F1 = T('F1', 'Song F - 2011 Remaster', 'Artist Z', 'z'); F2 = T('F2', 'Song F', 'Artist Z', 'z')
+G = T('G', 'Emoji Only', 'Artist N', 'n'); E = T('E', 'In Inbox', 'Artist E', 'e'); U = T('U', 'Gone Song', 'Artist U', 'u', playable=False)
+X1 = T('X1', 'X one', 'Artist X', 'x'); H = T('H', 'Taco Song', 'Artist H', 'h'); H2 = T('H2', 'Hola Song', 'Artist H2', 'h2')
+P1 = T('P1', 'Held Song', 'Artist P', 'p'); K = T('K', 'Kante Song', 'Artist K', 'k')
 PL = {
-  'p_moust': ('🥸', [A, A, D, F1, G, E, LOCAL, U]),
-  'p_gor': ('🦍', []),
-  'p_taco': ('🌮', [G]),
-  'p_yaya': ('Yaya Touré', [A, T('X1', 'X one', 'Artist X', 'x')]),
-  'p_ron': ('Ronaldinho', [T('X2', 'X two', 'Artist X', 'x'), T('X3', 'X three', 'Artist X', 'x')]),
-  'p_bus': ('Sergio Busquets', [F2]),
-  'p_fa': ('Free Agents (Unassigned)', [E, A, G]),
-  'p_hold': ('Music Manager Holding', []),
+  'p_fa': ['Free Agents — Unassigned', [E, A, G]],
+  'p_moust': ['🥸', [A, A, D, F1, G, E, LOCAL, U]],
+  'p_gor': ['🦍', []],
+  'p_taco': ['🌮', [G, H]],
+  'p_hola': ['hola', [H2, X1]],
+  'p_hold': ['Music Manager Holding', [P1]],
+  'p_yaya': ['Yaya Touré', [A, X1]],
+  'p_ron': ['Ronaldinho', [T('X2', 'X two', 'Artist X', 'x'), T('X3', 'X three', 'Artist X', 'x')]],
+  'p_bus': ['Sergio Busquets', [F2]],
+  'p_kan': ['N’Golo Kanté', [K]],
 }
-writes = []      # every non-GET request
-posts = []       # accepted POSTs (playlist id)
-fail_once = {'p_yaya'}
+KEPT = {'p_yaya', 'p_ron', 'p_bus', 'p_kan'}
+ALL = {e['item']['uri']: e for pl in PL.values() for e in pl[1] if e['item'].get('uri')}
+ALL['spotify:track:X2'] = PL['p_ron'][1][0]
+writes, fail_once = [], set()
+
+def uris(pid): return [e['item']['uri'] for e in PL[pid][1]]
 
 def handle(route):
-    req = route.request; u = urlparse(req.url)
+    req = route.request; u = urlparse(req.url); path = u.path.replace('/v1', '')
+    m = re.match(r'/playlists/([^/]+)/items$', path)
     if req.method != 'GET':
-        writes.append(f'{req.method} {u.path}')
-        m = re.match(r'/v1/playlists/([^/]+)/items$', u.path)
-        if req.method == 'POST' and m:
+        writes.append(f'{req.method} {path}')
+        if m and req.method == 'POST':
             pid = m.group(1)
             if pid in fail_once:
-                fail_once.discard(pid)
-                return route.fulfill(status=403, json={'error': {'message': 'simulated failure'}})
-            uris = json.loads(req.post_data)['uris']; posts.append((pid, uris))
-            by = {e['item']['uri']: e for pl in PL.values() for e in pl[1] if e.get('item', {}).get('uri')}
-            PL[pid][1].extend(by[x] for x in uris)
+                fail_once.discard(pid); return route.fulfill(status=403, json={'error': {'message': 'simulated failure'}})
+            PL[pid][1].extend(ALL[x] for x in json.loads(req.post_data)['uris'])
             return route.fulfill(status=201, json={'snapshot_id': 's'})
-        return route.fulfill(status=500, json={'error': {'message': 'write blocked in test'}})
-    path = u.path.replace('/v1', '')
+        if m and req.method == 'DELETE':
+            gone = {i['uri'] for i in json.loads(req.post_data)['items']}
+            PL[m.group(1)][1] = [e for e in PL[m.group(1)][1] if e['item'].get('uri') not in gone]
+            return route.fulfill(status=200, json={'snapshot_id': 's'})
+        return route.fulfill(status=500, json={'error': {'message': 'unexpected write'}})
     if path == '/me': return route.fulfill(json={'id': 'chris'})
     if path == '/me/playlists':
-        return route.fulfill(json={'items': [{'id': k, 'name': n, 'owner': {'id': 'chris'}, 'public': False,
-            'images': [], 'items': {'total': len(es)}} for k, (n, es) in PL.items()], 'next': None})
-    m = re.match(r'/playlists/([^/]+)/items', path)
+        return route.fulfill(json={'items': [{'id': k, 'name': n, 'owner': {'id': 'chris'}, 'public': False, 'images': [],
+            'items': {'total': len(es)}} for k, (n, es) in PL.items()], 'next': None})
     if m: return route.fulfill(json={'items': PL[m.group(1)][1], 'next': None})
+    m2 = re.match(r'/playlists/([^/]+)$', path)
+    if m2 and m2.group(1) in PL: return route.fulfill(json={'id': m2.group(1), 'name': PL[m2.group(1)][0]})
     return route.fulfill(status=404, json={'error': {'message': 'nf ' + path}})
 
 def serve(route):
@@ -69,107 +73,111 @@ def serve(route):
 ok = True
 def check(cond, msg):
     global ok
-    print(('PASS ' if cond else 'FAIL ') + msg); ok = ok and cond
+    print(('PASS ' if cond else 'FAIL ') + msg); ok = ok and bool(cond)
 
 with sync_playwright() as pw:
     b = pw.chromium.launch()
     ctx = b.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True)
     ctx.route('https://itsmegazord.github.io/**', serve)
     ctx.route('https://api.spotify.com/**', handle)
-    ctx.route('https://accounts.spotify.com/**', lambda r: (writes.append('AUTH ' + r.request.method), r.abort()))
+    ctx.route('https://accounts.spotify.com/**', lambda r: r.abort())
     ctx.route('https://sdk.scdn.co/**', lambda r: r.abort())
-    ctx.add_init_script("""localStorage.setItem('mm_token', JSON.stringify({access:'x',refresh:'y',expires:Date.now()+3600e3}));
-                           localStorage.setItem('mm_client_id', '"cid"');""")
+    ctx.add_init_script("""if (!localStorage.getItem('mm_token')) { localStorage.setItem('mm_token', JSON.stringify({access:'x',refresh:'y',expires:Date.now()+3600e3}));
+                           localStorage.setItem('mm_client_id', '"cid"'); }""")
     pg = ctx.new_page(); errs = []
     pg.on('pageerror', lambda e: errs.append(str(e)))
     pg.on('dialog', lambda d: d.accept())
     pg.goto(BASE); pg.wait_for_selector('#plList .item')
-    check(pg.is_visible('#btnOrganize'), 'Organize button on picker')
-    pg.click('#btnOrganize'); pg.wait_for_selector('#orgSrcList .item')
-    names = pg.eval_on_selector_all('#orgSrcList .item .t', 'els => els.map(e => e.textContent)')
-    check(names[:2] == ['Free Agents (Unassigned)', '🥸'], f'Free Agents inbox then 🥸 listed first ({names[:3]})')
+    first = pg.inner_text('#plList .item >> nth=0')
+    check('Free Agents' in first and 'review inbox' in first, 'Free Agents listed first on the main screen')
+    check('Holding' not in pg.inner_text('#plList'), 'Holding hidden from main list')
+    pg.click('#btnSettings')
+    check(not pg.locator('#btnMakeTest, #btnCleanTest').count(), 'setup test buttons gone from Settings')
+    pg.click('#btnCloseSheet')
+
+    # ---- Organize picker
+    pg.click('#btnOrganize'); pg.wait_for_selector('#btnMergeOpen')
     txt = pg.inner_text('#orgSrcList')
-    check('Empty emoji playlists' in txt and txt.index('🦍') > txt.index('Empty emoji playlists'), '🦍 shown separately as empty')
-    check('Music Manager Holding' not in txt, 'Holding excluded from Organize')
-    check('No playlist named' not in txt, 'Free Agents with a longer name is recognized (no false warning)')
-    check(txt.index('Review inbox') < txt.index('Emoji playlists'), 'Free Agents shown in its own Review inbox section')
-    pg.screenshot(path=str(SHOTS / '1-source.png'))
+    kept_sec = txt[txt.index('Kept playlists'):txt.index('Not kept')]
+    check(all(n in kept_sec for n in ['Yaya Touré', 'Ronaldinho', 'Sergio Busquets', 'N’Golo Kanté']), 'kept section = soccer playlists (curly apostrophe matched)')
+    check('hola' in txt[txt.index('Not kept'):] and 'Music Manager Holding' in txt[txt.index('Not kept'):], 'hola and old Holding are in the merge list')
+    pg.screenshot(path=str(SHOTS / '1-organize-home.png'))
 
-    pg.click('#orgSrcList .item:has-text("🥸")'); pg.wait_for_selector('#orgList .item')
-    pg.click('#orgFilters .chip[data-f=all]')
-    rows = {pg.inner_text(f'#orgList .item >> nth={i} >> .t'): pg.inner_text(f'#orgList .item >> nth={i}') for i in range(pg.locator('#orgList .item').count())}
-    print(json.dumps(rows, ensure_ascii=False, indent=1))
-    check('✓ In Yaya Touré' in rows['Filed Song'], 'already-filed song shows its home')
-    check('✓ In Free Agents' in rows['In Inbox'], 'song already in Free Agents counts as having a home')
-    check('✓ In Free Agents' in rows['Emoji Only'], 'emoji-only song already in Free Agents counts as having a home')
-    check('Possible match' in rows['Song F - 2011 Remaster'], 'unresolved match flagged, not treated as filed')
-    check('Local file' in rows['Mixtape'], 'local file flagged')
-    check('Unavailable' in rows['Gone Song'], 'unavailable track flagged')
-    check(len(rows) == 7, 'duplicate A collapsed into one row')
-    summ = pg.inner_text('#orgSummary')
-    check('Not ready to retire' in summ, 'retirement check says not ready: ' + summ.replace('\n', ' | '))
+    # ---- Merge plan
+    pg.click('#btnMergeOpen'); pg.wait_for_selector('#mgList .sumcard')
+    s1 = pg.inner_text('#mgList .sumcard'); print(s1.replace('\n', ' | '))
+    check('6 songs copied into Free Agents' in s1, 'plan: 6 songs to copy (D, F1, U, H, H2, P1)')
+    check('2 already in a kept playlist' in s1 and '1 song in Free Agents is already in a kept playlist' in s1, 'plan: filed songs skipped, A leaves Free Agents')
+    pg.click('#mgList .item:has-text("hola") [data-toggle]')
+    check('5 songs copied' in pg.inner_text('#mgList .sumcard'), 'toggling hola to Kept updates the plan')
+    pg.click('#mgList .item:has-text("hola") [data-toggle]')
+    check('6 songs copied' in pg.inner_text('#mgList .sumcard'), 'toggling back restores the plan')
+    pg.screenshot(path=str(SHOTS / '2-merge-plan.png'))
+    check(not writes, f'browsing, planning and toggling wrote nothing ({writes})')
 
-    # multi-destination song: pick two, Done
-    pg.click('#orgList .item:has-text("Fits Two")'); pg.wait_for_selector('#orgSheet:not(.hidden)')
-    sheet = pg.text_content('#orgSheetBody')
-    check('Might fit' in sheet and 'Yaya Touré' in sheet and 'Ronaldinho' in sheet, 'multi-fit song suggests Yaya and Ronaldinho')
-    check('Free Agents' in sheet, 'Free Agents offered as review inbox')
-    pg.screenshot(path=str(SHOTS / '3-sheet.png'))
-    pg.click('#orgSheetBody .opt:has-text("Ronaldinho")'); pg.click('#orgSheetBody .opt:has-text("Yaya")')
-    pg.click('#btnOrgSheetDone')
-    # emoji-only song: open, pick inbox, then CANCEL -> no draft
-    pg.click('#orgList .item:has-text("Song F")'); pg.click('#orgSheetBody .opt:has-text("Free Agents")'); pg.click('#btnOrgSheetCancel')
-    draft = pg.evaluate("JSON.parse(localStorage.getItem('mm_org_draft_p_moust'))")
-    check(draft == {'spotify:track:D': ['p_ron', 'p_yaya']} or sorted(draft.get('spotify:track:D', [])) == ['p_ron', 'p_yaya'] and len(draft) == 1, f'draft holds only confirmed picks: {draft}')
-    pg.screenshot(path=str(SHOTS / '2-preview.png'))
-    pg.click('#btnOrgBatch'); bt = pg.text_content('#orgBatchBody')
-    check('Ronaldinho' in bt and 'nothing is removed' in bt.lower(), 'batch preview lists additions and says copies only')
-    check(pg.is_visible('#btnOrgApply'), 'Apply button shown when draft has picks')
-    pg.screenshot(path=str(SHOTS / '4-batch.png'))
-    # cancel path first: Close then Clear draft must not write
-    pg.click('#btnOrgBatchClose'); pg.click('#btnOrgClear')
-    check(not writes, f'preview, cancel and clear sent zero writes ({writes})')
-    check(pg.evaluate("localStorage.getItem('mm_org_draft_p_moust')") is None, 'Clear draft (cancel) removes local draft')
-    # re-pick and APPLY: Ronaldinho succeeds, Yaya fails once
-    pg.click('#orgList .item:has-text("Fits Two")')
-    pg.click('#orgSheetBody .opt:has-text("Ronaldinho")'); pg.click('#orgSheetBody .opt:has-text("Yaya")'); pg.click('#btnOrgSheetDone')
-    pg.click('#btnOrgBatch'); pg.click('#btnOrgApply')
-    pg.wait_for_selector('#btnApplyDone:not(.hidden)')
-    t1 = pg.inner_text('#v-apply'); print(t1.replace('\n', ' | '))
-    check("1 copy didn't go through" in t1 and pg.is_visible('#btnApplyRetry'), 'partial failure reported with Try again')
-    d1 = pg.evaluate("JSON.parse(localStorage.getItem('mm_org_draft_p_moust'))")
-    check(d1 == {'spotify:track:D': ['p_yaya']}, f'only the failed copy stays in draft ({d1})')
+    # ---- Merge run with a simulated Free Agents failure, then retry
+    fail_once.add('p_fa')
+    pg.click('#btnMergeGo'); pg.wait_for_selector('#btnApplyDone:not(.hidden)')
+    r1 = pg.inner_text('#v-apply'); print(r1.replace('\n', ' | '))
+    check(pg.is_visible('#btnApplyRetry'), 'failed Free Agents copy reported with Try again')
+    check('spotify:track:D' in uris('p_moust') and 'spotify:track:H2' in uris('p_hola'), 'unverified songs were NOT taken out of old playlists')
+    check(writes == ['POST /playlists/p_fa/items'], f'merge stopped before taking anything out of any playlist ({writes})')
     pg.click('#btnApplyRetry'); pg.wait_for_selector('#btnApplyDone:not(.hidden)')
-    t2 = pg.inner_text('#v-apply'); print(t2.replace('\n', ' | '))
-    check('Copied 1 song' in t2, 'retry succeeds')
-    cnt = lambda pid: sum(1 for e in PL[pid][1] if e['item']['uri'] == 'spotify:track:D')
-    check(cnt('p_ron') == 1 and cnt('p_yaya') == 1, 'each destination has the song exactly once (no duplicates)')
-    check([p for p, _ in posts] == ['p_ron', 'p_yaya'], f'retry did not re-post to Ronaldinho ({posts})')
-    check(all(w.startswith('POST') for w in writes), f'only POST additions, no deletes/renames ({writes})')
-    pg.screenshot(path=str(SHOTS / '6-applied.png'))
-    pg.click('#btnApplyDone'); pg.wait_for_selector('#orgList .item')
-    pg.click('#orgFilters .chip[data-f=all]')
-    check('✓ In Yaya Touré, Ronaldinho' in pg.inner_text('#orgList .item:has-text("Fits Two")') or '✓ In Ronaldinho, Yaya Touré' in pg.inner_text('#orgList .item:has-text("Fits Two")'), 'after Done, song shows both new homes (re-read from Spotify)')
-    check(pg.evaluate("localStorage.getItem('mm_org_draft_p_moust')") in (None, '{}'), 'draft empty after full success')
-    # Free Agents as a source
-    pg.click('#btnOrgBack'); pg.wait_for_selector('#orgSrcList .item')
+    r2 = pg.inner_text('#v-apply'); print(r2.replace('\n', ' | '))
+    check('Merged' in r2, 'retry completes the merge')
+    fa = uris('p_fa')
+    check(sorted(fa) == sorted(f'spotify:track:{x}' for x in ['E', 'G', 'D', 'F1', 'U', 'H', 'H2', 'P1']), f'Free Agents has exactly the free agents ({fa})')
+    check(len(fa) == len(set(fa)), 'no duplicates in Free Agents')
+    check(uris('p_moust') == ['spotify:local:x:y:Mixtape:200'] and not uris('p_taco') and not uris('p_hola') and not uris('p_hold'), 'old playlists emptied (local file stays)')
+    check(uris('p_yaya') == ['spotify:track:A', 'spotify:track:X1'] and len(uris('p_ron')) == 2, 'kept playlists untouched')
+    check(not [w for w in writes if any(k in w for k in KEPT)], 'no writes to kept playlists during merge')
+    check(not [w for w in writes if w.startswith('POST /me')], 'no new playlist created (existing Free Agents used)')
+    pg.click('#btnApplyDone'); pg.wait_for_selector('#btnMergeOpen')
+
+    # ---- Organize Free Agents: D -> Yaya + Ronaldinho, then it leaves Free Agents
     pg.click('#orgSrcList .item:has-text("Free Agents")'); pg.wait_for_selector('#orgList .item')
     pg.click('#orgFilters .chip[data-f=all]')
-    fa_rows = pg.inner_text('#orgList'); fa_sum = pg.inner_text('#orgSummary')
-    print(fa_sum.replace('\n', ' | ')); print(fa_rows.replace('\n', ' | '))
-    check('1 song already in a playlist' in fa_sum and '2 true free agents' in fa_sum, 'Free Agents source: filed vs true free agents counted')
-    check('can leave Free Agents' in fa_rows and 'Free agent: in no playlist yet' in fa_rows, 'Free Agents source: per-song labels')
-    pg.click('#orgList .item:has-text("Emoji Only")'); sh = pg.text_content('#orgSheetBody')
-    check('Review inbox' not in sh, 'inbox not offered as a destination for its own songs')
-    pg.click('#btnOrgSheetCancel')
-    pg.screenshot(path=str(SHOTS / '5-freeagents.png'))
-    # Swipe flow still works on the same playlist
+    pg.click('#orgList .item:has-text("Fits Two")'); sh = pg.text_content('#orgSheetBody')
+    check('hola' not in sh and '🥸' not in sh and 'Free Agents' not in sh, 'destinations are kept playlists only')
+    pg.click('#orgSheetBody .opt:has-text("Ronaldinho")'); pg.click('#orgSheetBody .opt:has-text("Yaya")'); pg.click('#btnOrgSheetDone')
+    pg.screenshot(path=str(SHOTS / '3-organize-fa.png'))
+    w0 = len(writes)
+    pg.click('#btnOrgBatch'); pg.click('#btnOrgApply'); pg.wait_for_selector('#btnApplyDone:not(.hidden)')
+    print(pg.inner_text('#v-apply').replace('\n', ' | '))
+    check('spotify:track:D' in uris('p_yaya') and 'spotify:track:D' in uris('p_ron'), 'D copied into both playlists')
+    check('spotify:track:D' not in uris('p_fa'), 'D taken out of Free Agents after copies verified')
+    order = writes[w0:]
+    check(order.index('DELETE /playlists/p_fa/items') > max(i for i, w in enumerate(order) if w.startswith('POST')), f'removal from Free Agents came after the copies ({order})')
+    pg.click('#btnApplyDone'); pg.wait_for_selector('#orgList .item, #orgList p')
+    check(pg.evaluate("document.getElementById('btnApplyRetry').onclick === applyChanges"), 'swipe Apply buttons restored')
+
+    # ---- Swipe in Free Agents: swipe left marks only; Done organizing -> list -> confirm -> deleted
     pg.click('#btnOrgBack'); pg.click('#btnOrgSrcBack'); pg.wait_for_selector('#plList .item')
-    pg.click('#plList .item:has-text("🥸")'); pg.wait_for_selector('.card.top')
-    check(pg.is_visible('#btnKeep'), 'existing swipe flow still loads')
-    sw = pg.evaluate("document.getElementById('btnApplyDone').onclick === SWIPE_APPLY_BTNS[0] && document.getElementById('btnApplyRetry').onclick === applyChanges")
-    check(sw, 'swipe flow Apply/Retry buttons restored after Organize apply')
-    check(not pg.locator('#btnMakeTest, #btnCleanTest').count(), 'setup test buttons removed from Settings')
+    pg.click('#plList .item:has-text("Free Agents")'); pg.wait_for_selector('.card.top')
+    first_song = pg.get_attribute('.card.top', 'data-uri')
+    check('Free Agents' not in pg.inner_text('#chips') and 'hola' not in pg.inner_text('#chips'), 'swipe chips show kept playlists only')
+    w1 = len(writes)
+    pg.click('#btnRemove'); pg.wait_for_timeout(400)
+    check(len(writes) == w1, 'swipe left in Free Agents changes nothing yet')
+    check('Done organizing (1)' in pg.inner_text('#btnReview'), 'button reads "Done organizing (1)"')
+    pg.click('#btnReview'); rv = pg.inner_text('#v-review'); print(rv.replace('\n', ' | '))
+    check('Delete from your playlists' in rv, 'review screen lists songs to delete')
+    pg.screenshot(path=str(SHOTS / '4-done-organizing.png'))
+    pg.click('#btnApply'); pg.wait_for_selector('#btnApplyDone:not(.hidden)')
+    check(first_song not in uris('p_fa'), 'confirmed song deleted from Free Agents')
+    log = pg.evaluate("JSON.parse(localStorage.getItem('mm_removed_log'))")
+    check(log and log[-1]['uri'] == first_song, 'deleted song kept in on-device list')
+    pg.click('#btnApplyDone')
+
+    # ---- Swipe left in a kept playlist goes to Free Agents (no Holding)
+    pg.click('#btnBack'); pg.wait_for_selector('#plList .item')
+    pg.click('#plList .item:has-text("Ronaldinho")'); pg.wait_for_selector('.card.top')
+    x = pg.get_attribute('.card.top', 'data-uri')
+    pg.click('#btnRemove'); pg.wait_for_timeout(400); pg.click('#btnReview')
+    check('Send to Free Agents' in pg.inner_text('#v-review'), 'kept-playlist removal says Send to Free Agents')
+    pg.click('#btnApply'); pg.wait_for_selector('#btnApplyDone:not(.hidden)')
+    check(x in uris('p_fa') and x not in uris('p_ron'), 'swiped-left song moved to Free Agents, out of Ronaldinho')
+    check(not uris('p_hold'), 'Holding never written to')
     check(not errs, f'no JS errors ({errs})')
     b.close()
 sys.exit(0 if ok else 1)

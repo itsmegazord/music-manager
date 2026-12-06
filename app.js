@@ -8,7 +8,11 @@ const SCOPES = [
   'streaming', 'user-read-playback-state', 'user-modify-playback-state'
 ].join(' ');
 const API = 'https://api.spotify.com/v1';
-const HOLDING_NAME = 'Music Manager Holding';
+const HOLDING_NAME = 'Music Manager Holding';   // retired: its songs get merged into Free Agents
+const FREE_AGENTS_NAME = 'Free Agents';
+// Playlists that stay. Everything else gets merged into Free Agents. Can be changed per playlist on the merge screen.
+const KEPT_NAMES = ['João Félix', 'Yaya Touré', 'Sergio Busquets', "N'Golo Kanté", 'Ben Yedder', 'Ronaldinho',
+                    'Giovanni dos Santos', 'Dimitri Payet', 'Rides with Kenna'];
 const REDIRECT_URI = location.origin + location.pathname.replace(/index\.html$/, '');
 
 const $ = id => document.getElementById(id);
@@ -17,6 +21,15 @@ const LS = {
   set: (k, v) => { try { localStorage.setItem('mm_' + k, JSON.stringify(v)); return true; } catch { toast('Storage full: progress may not save'); return false; } },
   del: k => { try { localStorage.removeItem('mm_' + k); } catch {} }
 };
+const normName = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’‘`]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
+// "Free Agents", "Free Agents — Unassigned", "🆓 free agents" ...
+const isInboxName = n => /^[^\p{L}\p{N}]*free\s*agents\b/iu.test((n || '').trim());
+function isKept(p) {
+  if (!p || isInboxName(p.name)) return false;
+  const o = LS.get('kept_override') || {};
+  if (p.id in o) return !!o[p.id];
+  return KEPT_NAMES.some(k => normName(k) === normName(p.name));
+}
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtTime = ms => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
@@ -144,7 +157,9 @@ async function loadPicker() {
   try {
     me = me || await api('GET', '/me');
     const all = await pageAll('/me/playlists?limit=50');
-    owned = all.filter(p => p.owner && p.owner.id === me.id && p.name !== HOLDING_NAME && !p.name.startsWith('MM Test'));
+    const rank = p => isInboxName(p.name) ? 0 : isKept(p) ? 1 : 2;
+    owned = all.filter(p => p.owner && p.owner.id === me.id && p.name !== HOLDING_NAME && !p.name.startsWith('MM Test'))
+      .sort((a, b) => rank(a) - rank(b));
     LS.set('owned', owned.map(p => ({ id: p.id, name: p.name })));
     if (!owned.length) { $('plList').innerHTML = '<p class="dim pad">No playlists you own were found.</p>'; return; }
     $('plList').innerHTML = owned.map(p => {
@@ -158,7 +173,7 @@ async function loadPicker() {
       }
       return `<div class="item" data-id="${esc(p.id)}" data-name="${esc(p.name)}">
         ${img ? `<img src="${esc(img)}" alt="" loading="lazy">` : '<div class="ph"></div>'}
-        <div class="meta"><div class="t ellipsis">${esc(p.name)}</div><div class="s">${n != null ? n + ' songs' : ''}</div></div>${tag}</div>`;
+        <div class="meta"><div class="t ellipsis">${esc(p.name)}</div><div class="s">${n != null ? n + ' songs' : ''}${isInboxName(p.name) ? ' · review inbox' : ''}</div></div>${tag}</div>`;
     }).join('');
     $('plList').querySelectorAll('.item').forEach(el => el.onclick = () => openSession(el.dataset.id, el.dataset.name));
   } catch (e) { $('plList').innerHTML = `<p class="dim pad">Couldn't load playlists: ${esc(e.message)}</p>`; }
@@ -209,7 +224,7 @@ async function openSession(pid, name) {
 let sel = new Set();
 function chipPlaylists() {
   const usage = LS.get('chip_usage') || {};
-  return owned.filter(p => !S || p.id !== S.pid)
+  return owned.filter(p => (!S || p.id !== S.pid) && isKept(p))
     .map(p => ({ id: p.id, name: p.name, n: usage[p.id] || 0 }))
     .sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
 }
@@ -234,6 +249,7 @@ function pendingAddTargets(uri) {
   if (S.decisions[uri] !== 'keep') return [];
   return (S.adds[uri] || []).filter(pid => !S.addsApplied[uri + '|' + pid]);
 }
+const faSession = () => !!S && isInboxName(S.name);
 function counts() {
   let keep = 0, remove = 0, skip = 0, pending = 0, adds = 0;
   for (const t of S.tracks) {
@@ -250,7 +266,8 @@ function updateHeader() {
   $('swProgress').textContent = `${Math.min(S.index + 1, S.tracks.length)} of ${S.tracks.length} · ${c.pending} to remove${c.adds ? ` · ${c.adds} to add` : ''}`;
   $('swBar').style.width = (S.tracks.length ? (S.index / S.tracks.length) * 100 : 0) + '%';
   const total = c.pending + c.adds;
-  $('btnReview').textContent = total ? `Review (${total})` : 'Review';
+  const word = faSession() ? 'Done organizing' : 'Review';
+  $('btnReview').textContent = total ? `${word} (${total})` : word;
   $('btnUndo').disabled = !S.history.length;
 }
 
@@ -332,7 +349,7 @@ function act(kind) {
 function undo() {
   if (!S || !S.history.length || busy) return;
   const uri = S.history.pop();
-  if (S.applied[uri]) { toast('That song was already moved. Add it back from Music Manager Holding in Spotify.', 4500); S.history.push(uri); return; }
+  if (S.applied[uri] || (S.movedOut || {})[uri]) { toast(faSession() ? 'That change was already applied in Spotify.' : 'That song was already moved to Free Agents. Add it back from there.', 4500); S.history.push(uri); return; }
   if (Object.keys(S.addsApplied).some(k => k.startsWith(uri + '|'))) toast('Additions already applied for that song stay in place.');
   // keep S.adds[uri] so the chips re-light; decide() overwrites it
   delete S.decisions[uri];
@@ -493,15 +510,17 @@ const plName = pid => (owned.find(p => p.id === pid) || {}).name || 'playlist';
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 function reviewCounts() {
   const rem = S.tracks.filter(t => S.decisions[t.uri] === 'remove' && !S.applied[t.uri]).length;
+  const out = faSession() ? S.tracks.filter(t => S.decisions[t.uri] === 'keep' && (S.adds[t.uri] || []).length && !(S.movedOut || {})[t.uri]).length : 0;
   let adds = 0; for (const t of S.tracks) adds += pendingAddTargets(t.uri).length;
-  return { rem, adds };
+  return { rem, adds, out };
 }
 function refreshReviewButton() {
-  const { rem, adds } = reviewCounts();
+  const { rem, adds, out } = reviewCounts();
   const parts = [];
   if (adds) parts.push(`add ${plural(adds, 'song')}`);
-  if (rem) parts.push(`move ${rem}`);
-  $('btnApply').disabled = !(rem || adds);
+  if (rem) parts.push(faSession() ? `delete ${rem}` : `move ${rem}`);
+  if (out && !adds) parts.push(`file ${out}`);
+  $('btnApply').disabled = !(rem || adds || out);
   $('btnApply').textContent = parts.length ? 'Apply: ' + parts.join(', ') : 'Nothing to apply';
   $('btnApply').classList.toggle('danger', !!rem);
   $('rvSub').textContent = `${plural(rem, 'removal')} · ${plural(adds, 'addition')}`;
@@ -513,7 +532,12 @@ function openReview() {
   const row = (t, extra) => `<div class="item" data-uri="${esc(t.uri)}">
       ${t.art ? `<img src="${esc(t.art)}" alt="" loading="lazy">` : '<div class="ph"></div>'}
       <div class="meta"><div class="t ellipsis">${esc(t.name)}</div><div class="s ellipsis">${esc(t.artist)}</div>${extra}</div></div>`;
-  $('rvName').textContent = S.name;
+  const fa = faSession();
+  $('rvAddHead').textContent = fa ? 'Move out of Free Agents' : 'Add to other playlists';
+  $('rvAddNote').textContent = fa ? 'Copied to these playlists, checked, then taken out of Free Agents. Tap a song to cancel.' : 'Tap a song to cancel its additions.';
+  $('rvRemHead').textContent = fa ? 'Delete from your playlists' : 'Send to Free Agents';
+  $('rvRemNote').innerHTML = fa ? 'Taken out of <b>Free Agents</b>, so they won\'t be in any of your playlists. The songs stay on Spotify. Tap a song to keep it instead.'
+    : `Copied to <b>Free Agents</b>, checked, then removed from <b>${esc(S.name)}</b>. Tap a song to keep it instead.`;
   ['rvAddHead', 'rvAddNote', 'rvAdds'].forEach(id => $(id).classList.toggle('hidden', !addList.length));
   ['rvRemHead', 'rvRemNote', 'rvList'].forEach(id => $(id).classList.toggle('hidden', !remList.length));
   $('rvAdds').innerHTML = addList.map(t => row(t, `<div class="to ellipsis">+ ${pendingAddTargets(t.uri).map(p => esc(plName(p))).join(', ')}</div>`)).join('');
@@ -538,19 +562,20 @@ function openReview() {
 }
 
 function apLog(msg) { const d = document.createElement('div'); d.textContent = msg; $('apLog').appendChild(d); $('apLog').scrollTop = 1e9; }
-async function getHoldingId() {
-  let id = LS.get('holding_id');
+// Finds your Free Agents playlist, or creates a private one if it doesn't exist.
+async function getFreeAgentsId() {
+  let id = LS.get('fa_id');
   if (id) {
-    try { const p = await api('GET', `/playlists/${id}?fields=id`); if (p && p.id) return id; } catch {}
+    try { const p = await api('GET', `/playlists/${id}?fields=id,name`); if (p && p.id && isInboxName(p.name)) return id; } catch {}
   }
   me = me || await api('GET', '/me');
-  const all = await pageAll('/me/playlists?limit=50');
-  const found = all.find(p => p.name === HOLDING_NAME && p.owner?.id === me.id);
-  if (found) { LS.set('holding_id', found.id); return found.id; }
-  const created = await api('POST', '/me/playlists', { name: HOLDING_NAME, public: false,
-    description: 'Songs removed with Music Manager. Re-add any you want to keep.' });
-  apLog('Created private playlist "' + HOLDING_NAME + '".');
-  LS.set('holding_id', created.id);
+  const all = (await pageAll('/me/playlists?limit=50')).filter(p => p.owner?.id === me.id);
+  const found = all.find(p => p.name === FREE_AGENTS_NAME) || all.find(p => isInboxName(p.name));
+  if (found) { LS.set('fa_id', found.id); return found.id; }
+  const created = await api('POST', '/me/playlists', { name: FREE_AGENTS_NAME, public: false,
+    description: "Songs that don't have a playlist yet. Sorted with Music Manager." });
+  apLog(`Created private playlist "${FREE_AGENTS_NAME}".`);
+  LS.set('fa_id', created.id);
   return created.id;
 }
 const chunks = (arr, n) => Array.from({ length: Math.ceil(arr.length / n) }, (_, i) => arr.slice(i * n, i * n + n));
@@ -564,69 +589,102 @@ async function addVerified(pid, uris) {
   return { added: toAdd.length, already: uris.length - toAdd.length, verified: new Set(uris.filter(u => have.has(u))) };
 }
 
+// Removes every copy of these songs from a playlist and re-reads until they're gone (up to 4 passes).
+// Callers must only pass songs that are already verified somewhere else (or that you chose to delete).
+// No snapshot_id: with it, Spotify silently ignored removals in testing.
+async function removeAllCopies(pid, uris) {
+  let src = await playlistUriCounts(pid);
+  const already = uris.filter(u => !src.has(u)).length;
+  let targets = uris.filter(u => src.has(u));
+  for (let pass = 0; pass < 4 && targets.length; pass++) {
+    for (const c of chunks(targets, 100)) await api('DELETE', `/playlists/${pid}/items`, { items: c.map(uri => ({ uri })) });
+    await sleep(600);
+    src = await playlistUriCounts(pid);
+    targets = targets.filter(u => src.has(u));
+  }
+  plContents.set(pid, new Set(src.keys()));
+  return { gone: new Set(uris.filter(u => !src.has(u))), already };
+}
+
+// A list on this device of songs you deleted from Free Agents, so you can find them again.
+function logRemoved(tracks) {
+  const log = LS.get('removed_log') || [];
+  const at = new Date().toISOString();
+  tracks.forEach(t => log.push({ uri: t.uri, name: t.name, artist: t.artist, at }));
+  LS.set('removed_log', log.slice(-2000));
+}
+
 async function applyChanges() {
+  const fa = faSession();
   const remUris = S.tracks.filter(t => S.decisions[t.uri] === 'remove' && !S.applied[t.uri]).map(t => t.uri);
+  S.movedOut = S.movedOut || {};
   const byTarget = new Map();
   for (const t of S.tracks) for (const pid of pendingAddTargets(t.uri)) {
     if (!byTarget.has(pid)) byTarget.set(pid, []); byTarget.get(pid).push(t.uri);
   }
-  if (!remUris.length && !byTarget.size) return;
+  const needsMoveOut = () => fa ? S.tracks.filter(t => S.decisions[t.uri] === 'keep' && (S.adds[t.uri] || []).length
+    && S.adds[t.uri].every(pid => S.addsApplied[t.uri + '|' + pid]) && !S.movedOut[t.uri]).map(t => t.uri) : [];
+  if (!remUris.length && !byTarget.size && !needsMoveOut().length) return;
   show('apply');
   $('apLog').innerHTML = ''; $('apIcon').className = 'logo spin'; $('apIcon').textContent = '↻';
   $('apTitle').textContent = 'Applying changes…'; $('apMsg').textContent = 'Keep the app open until this finishes.';
   $('btnApplyDone').classList.add('hidden'); $('btnApplyRetry').classList.add('hidden');
-  let addOk = 0, addFail = 0, moved = 0, remFail = 0;
+  let addOk = 0, addFail = 0, moved = 0, remFail = 0, outOk = 0, outFail = 0;
   try {
-    // 1. Additions (never delete anything)
+    // 1. Additions (copies), each verified
     for (const [pid, uris] of byTarget) {
       const r = await addVerified(pid, uris);
       for (const u of uris) { if (r.verified.has(u)) { S.addsApplied[u + '|' + pid] = true; addOk++; } else addFail++; }
       save();
       apLog(`"${plName(pid)}": added ${r.added}${r.already ? `, ${r.already} already there` : ''}.`);
     }
-    // 2. Removals: holding first, verify, then remove from source
+    // 2. Free Agents only: songs whose copies are ALL verified leave Free Agents
+    const outUris = needsMoveOut();
+    if (outUris.length) {
+      const g = await removeAllCopies(S.pid, outUris);
+      for (const u of outUris) { if (g.gone.has(u)) { S.movedOut[u] = true; outOk++; } else outFail++; }
+      save();
+      apLog(`Took ${outOk} out of "${S.name}" (now in their playlists).`);
+    }
+    // 3. Removals
     if (remUris.length) {
-      const hid = await getHoldingId();
-      const h = await addVerified(hid, remUris);
-      const verified = remUris.filter(u => h.verified.has(u));
-      apLog(`Holding: added ${h.added}${h.already ? `, ${h.already} already there` : ''}. Verified ${verified.length} of ${remUris.length}.`);
-      if (verified.length < remUris.length) apLog(`${remUris.length - verified.length} could not be verified and will NOT be removed.`);
-      // No snapshot_id: with it, Spotify silently ignored removals in testing.
-      let src = await playlistUriCounts(S.pid);
-      const alreadyGone = verified.filter(u => !src.has(u)).length;
-      let targets = verified.filter(u => src.has(u));
-      for (let pass = 0; pass < 4 && targets.length; pass++) {
-        for (const c of chunks(targets, 100)) await api('DELETE', `/playlists/${S.pid}/items`, { items: c.map(uri => ({ uri })) });
-        await sleep(600);
-        src = await playlistUriCounts(S.pid);
-        const still = targets.filter(u => src.has(u));
-        if (pass === 0 && still.length) apLog(`${still.length} still present (likely duplicates). Removing again…`);
-        targets = still;
+      let ok = remUris;
+      if (!fa) {   // copy to Free Agents first, verify, and only then remove from this playlist
+        const faId = await getFreeAgentsId();
+        const h = await addVerified(faId, remUris);
+        ok = remUris.filter(u => h.verified.has(u));
+        apLog(`Free Agents: added ${h.added}${h.already ? `, ${h.already} already there` : ''}. Verified ${ok.length} of ${remUris.length}.`);
+        if (ok.length < remUris.length) apLog(`${remUris.length - ok.length} could not be verified and will NOT be removed.`);
       }
-      for (const u of verified) if (!src.has(u)) { S.applied[u] = true; moved++; }
+      const g = await removeAllCopies(S.pid, ok);
+      const gone = S.tracks.filter(t => ok.includes(t.uri) && g.gone.has(t.uri));
+      gone.forEach(t => { S.applied[t.uri] = true; });
+      if (fa) logRemoved(gone);
+      moved = gone.length;
       remFail = remUris.length - moved;
       save();
-      apLog(`Removed ${moved - alreadyGone} from "${S.name}".${alreadyGone ? ` ${alreadyGone} were already gone.` : ''}`);
-      plContents.set(S.pid, new Set(src.keys()));
+      apLog(fa ? `Deleted ${moved} from "${S.name}".` : `Removed ${moved} from "${S.name}" (safe in Free Agents).`);
     }
     const summary = [];
-    if (addOk) summary.push(`${plural(addOk, 'addition')}`);
-    if (moved) summary.push(`${moved} moved to Holding`);
-    if (addFail || remFail) {
+    if (addOk) summary.push(plural(addOk, 'addition'));
+    if (outOk) summary.push(`${outOk} out of Free Agents`);
+    if (moved) summary.push(fa ? `${moved} deleted` : `${moved} sent to Free Agents`);
+    const bad = addFail + remFail + outFail;
+    if (bad) {
       $('apIcon').className = 'logo bad'; $('apIcon').textContent = '!';
-      $('apTitle').textContent = `${addFail + remFail} change${addFail + remFail === 1 ? '' : 's'} didn't go through`;
-      $('apMsg').textContent = 'Nothing was removed without a verified copy in Holding. Trying again is safe.';
+      $('apTitle').textContent = `${bad} change${bad === 1 ? '' : 's'} didn't go through`;
+      $('apMsg').textContent = 'Nothing was taken out of a playlist without a verified copy first. Trying again is safe.';
       $('btnApplyRetry').classList.remove('hidden');
     } else {
       $('apIcon').className = 'logo ok'; $('apIcon').textContent = '✓';
       $('apTitle').textContent = summary.join(' · ') || 'Done';
-      $('apMsg').textContent = moved ? `Removed songs are safe in "${HOLDING_NAME}" if you change your mind.` : 'All done.';
+      $('apMsg').textContent = fa ? 'Every change was checked in Spotify afterward.' : (moved ? 'Removed songs are in Free Agents if you change your mind.' : 'All done.');
     }
   } catch (e) {
     save();
     $('apIcon').className = 'logo bad'; $('apIcon').textContent = '!';
     $('apTitle').textContent = 'Stopped';
-    $('apMsg').textContent = `${e.message} Nothing is removed until it's verified in Holding. Try again to resume.`;
+    $('apMsg').textContent = `${e.message} Nothing is taken out of a playlist until its copy is verified. Try again to resume.`;
     $('btnApplyRetry').classList.remove('hidden');
   }
   $('btnApplyDone').classList.remove('hidden');
@@ -690,10 +748,10 @@ $('btnBack').onclick = () => { pause(); S = null; loadPicker(); };
 $('btnReview').onclick = openReview;
 $('btnReviewBack').onclick = () => { show('swipe'); renderCards(); };
 $('btnApply').onclick = () => {
-  const { rem, adds } = reviewCounts();
+  const { rem, adds, out } = reviewCounts();
   const parts = [];
-  if (adds) parts.push(`add ${plural(adds, 'song')} to other playlists`);
-  if (rem) parts.push(`move ${plural(rem, 'song')} from "${S.name}" to "${HOLDING_NAME}"`);
+  if (adds) parts.push(faSession() ? `copy ${plural(out, 'song')} into your playlists, then take them out of Free Agents` : `add ${plural(adds, 'song')} to other playlists`);
+  if (rem) parts.push(faSession() ? `delete ${plural(rem, 'song')} from Free Agents (they won't be in any of your playlists)` : `move ${plural(rem, 'song')} from "${S.name}" to Free Agents`);
   const ok = confirm(parts.join(' and ').replace(/^./, c => c.toUpperCase()) + '?'); pinViewport(); if (ok) applyChanges();
 };
 $('btnApplyRetry').onclick = applyChanges;

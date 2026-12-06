@@ -12,7 +12,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-192.png">
 <title>Music Manager</title>
-<link rel="stylesheet" href="style.css?v=10">
+<link rel="stylesheet" href="style.css?v=13">
 </head>
 <body>
 
@@ -84,7 +84,7 @@
     <p class="dim tiny" id="rvAddNote">Tap a song to cancel its additions.</p>
     <div id="rvAdds"></div>
     <h3 class="sec" id="rvRemHead">Remove</h3>
-    <p class="dim tiny" id="rvRemNote">Moved to <b>Music Manager Holding</b>, then removed from <b id="rvName"></b>. Tap a song to keep it instead.</p>
+    <p class="dim tiny" id="rvRemNote"></p>
     <div id="rvList"></div>
   </div>
   <div class="footer">
@@ -114,11 +114,22 @@
   <div id="orgSrcList" class="list"></div>
 </section>
 
+<!-- ORGANIZE: MERGE INTO FREE AGENTS -->
+<section id="v-merge" class="view">
+  <header class="bar">
+    <button id="btnMergeBack" class="icon" aria-label="Back">‹</button>
+    <div class="bar-title"><div>Merge into Free Agents</div><div class="tiny dim">Check the plan, then confirm</div></div>
+    <span style="width:44px"></span>
+  </header>
+  <div id="mgList" class="list"></div>
+  <div class="footer"><button id="btnMergeGo" class="primary" disabled>Merge into Free Agents</button></div>
+</section>
+
 <!-- ORGANIZE -->
 <section id="v-organize" class="view">
   <header class="bar">
     <button id="btnOrgBack" class="icon" aria-label="Back">‹</button>
-    <div class="bar-title"><div id="orgTitle" class="ellipsis"></div><div class="tiny dim">Organize · copies only</div></div>
+    <div class="bar-title"><div id="orgTitle" class="ellipsis"></div><div class="tiny dim">Organize</div></div>
     <button id="btnOrgRefresh" class="icon" aria-label="Re-read from Spotify">↻</button>
   </header>
   <div id="orgSummary" class="pad"></div>
@@ -175,7 +186,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="app.js?v=12"></script>
-<script src="organize.js?v=12"></script>
+<script src="app.js?v=13"></script>
+<script src="organize.js?v=13"></script>
 </body>
 </html>
