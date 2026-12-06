@@ -580,7 +580,35 @@ async function applyChanges() {
   $('btnApplyDone').classList.remove('hidden');
 }
 
+// ================= TEST PLAYLISTS =================
+// Builds "Swipe Test" (6 songs, first one twice) and "Swipe Extra" (song 2) by copying songs
+// from your largest playlist. The source playlist is only read.
+async function makeTestPlaylists() {
+  const btn = $('btnMakeTest'); btn.disabled = true; btn.textContent = 'Creating…';
+  try {
+    me = me || await api('GET', '/me');
+    const all = await pageAll('/me/playlists?limit=50');
+    const mine = all.filter(p => p.owner?.id === me.id);
+    if (mine.some(p => p.name === 'Swipe Test' || p.name === 'Swipe Extra')) { toast('Swipe Test already exists. Delete it in Spotify first to rebuild.', 4500); return; }
+    const src = mine.filter(p => !/^(Swipe |MM Test|Music Manager Holding)/.test(p.name))
+      .sort((a, b) => ((b.items || b.tracks || {}).total || 0) - ((a.items || a.tracks || {}).total || 0))[0];
+    if (!src) throw new Error('No playlist to copy songs from');
+    const page = await api('GET', `/playlists/${src.id}/items?limit=50`);
+    const uris = [...new Set(page.items.map(entryTrack).filter(t => t && t.type === 'track' && t.uri && !t.uri.startsWith('spotify:local')).map(t => t.uri))].slice(0, 6);
+    if (uris.length < 6) throw new Error(`"${src.name}" needs at least 6 songs`);
+    const test = await api('POST', '/me/playlists', { name: 'Swipe Test', public: false, description: 'Disposable test playlist for Music Manager.' });
+    await api('POST', `/playlists/${test.id}/items`, { uris: [...uris, uris[0]] });
+    const extra = await api('POST', '/me/playlists', { name: 'Swipe Extra', public: false, description: 'Disposable test playlist for Music Manager.' });
+    await api('POST', `/playlists/${extra.id}/items`, { uris: [uris[1]] });
+    toast(`Created Swipe Test and Swipe Extra using songs from "${src.name}"`, 4500);
+    $('sheet').classList.add('hidden');
+    loadPicker();
+  } catch (e) { toast("Couldn't create test playlists: " + e.message, 5000); }
+  finally { btn.disabled = false; btn.textContent = 'Create test playlists'; }
+}
+
 // ================= WIRING =================
+$('btnMakeTest').onclick = makeTestPlaylists;
 $('btnLogin').onclick = login;
 $('btnSettings').onclick = () => { $('optAuto').checked = settings.autoplay; $('optStart').value = String(settings.start); $('sheet').classList.remove('hidden'); };
 $('btnCloseSheet').onclick = () => $('sheet').classList.add('hidden');
