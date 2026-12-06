@@ -196,7 +196,7 @@ function orgRender() {
       : `<b class="warnc">Not ready to retire.</b> ${rd.needs} without a home${rd.planned ? ` (${rd.planned} planned in your draft, not applied)` : ''}${rd.flagged ? `, ${rd.flagged} flagged` : ''}.`)
     : 'This is a kept playlist. Use this to see where its songs also live and pick extra homes.';
   $('orgSummary').innerHTML = `<div class="sumcard">
-      <div class="tiny dim">${plural(rd.total, 'song')} · ${rd.home} already filed${O.emojiSource || O.inboxSource ? ` · ${rd.needs} need a home` : ''} · ${rd.flagged} flagged</div>
+      <div class="tiny dim">${plural(rd.total, 'song')} · ${rd.home} already filed${O.emojiSource ? ` · ${rd.needs} need a home` : O.inboxSource ? ` · ${rd.needs} true free agent${rd.needs === 1 ? '' : 's'}` : ''} · ${rd.flagged} flagged</div>
       <div>${st}</div></div>`;
   const n = s => O.rows.filter(r => s === 'all' || r.status === s).length;
   const tabs = [['needs', O.inboxSource ? 'Free agents' : 'Needs input'], ['flag', 'Flagged'], ['home', O.inboxSource ? 'Already filed' : 'Filed'], ['only', 'Only here'], ['all', 'All']]
