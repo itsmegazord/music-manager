@@ -47,9 +47,12 @@ All tests use a fake Spotify; none touch a real account. Run from the repo root:
 for t in release features liked ratelimit playback v12 offline; do python3 -I tests/${t}_test.py . /tmp/shots; done
 mkdir -p /tmp/old && for f in index.html app.js organize.js style.css manifest.json version.json icon-180.png icon-192.png icon-512.png; do git show v1.1.2:$f > /tmp/old/$f; done
 python3 -I tests/rollback_test.py . /tmp/old /tmp/shots
+
+python3 -I tests/update_test.py . /tmp/old
 ```
 
-1.2.0 baseline: 241 checks pass (release 44, features 52, liked 16, ratelimit 21, playback 14, v12 78, offline 6, rollback 10).
+1.2.0 baseline: 249 checks pass (release 44, features 52, liked 16, ratelimit 21, playback 14, v12 78, offline 6, rollback 10, update 8).
+`rollback_test.py` and `update_test.py` take a folder with the previous release's files (extracted from git as above).
 
 ## Releasing
 
@@ -70,6 +73,21 @@ Rolling back never restores songs or hearts already removed in Spotify.
 Settings › Save a backup writes a JSON file (to Files via the share sheet) with every playlist you own: id, name, description, visibility, and every song's Spotify link, name, artist and date added. It contains no login, token or app ID. It does not include Liked Songs, keeper choices or swipe progress.
 It's a complete record, not a one-tap restore: the app has no Restore button. To rebuild from it on iPhone, ask Claude/ChatGPT to turn it into one CSV per playlist (title, artist) and import with a web transfer tool such as Tune My Music (matches by title/artist and creates new playlists), or have a script run by OpenClaw add the exact song links back with the Spotify API.
 Recently deleted (on this phone) lists deleted songs with the playlist they were rejected from and whether they were liked; Put back returns a song to Free Agents (and Liked Songs), verified.
+
+## Maintenance notes (recorded at the 1.2.0 closeout)
+
+- **The backup is a playlist-contents backup, not a full app-state backup.** It covers owned playlists and their songs only. Settings, keeper selections, review progress, pending decisions, listening history and Recently deleted live only in this phone's storage.
+- **Possible future improvement (not started, optional):** a portable export/import of app settings, keeper selections, review progress and pending decisions, kept within Spotify's Developer Policy (own data only, no tokens). Only if a real need appears.
+- **SDK skip quota use is unverified.** Whether the Web Playback SDK's `nextTrack` counts toward the Development Mode budget is unknown. Observe it during normal use (Activity › Spotify usage, and whether pauses appear after long Full-songs sessions). Never exhaust the quota on purpose to test it.
+- **Physical write testing uses a disposable playlist, never real keepers.** The procedure below keeps test songs out of the real Free Agents permanently.
+
+### Safe write test and cleanup
+
+1. In Spotify, create a private playlist **MM Test Keeper** with 2 songs that are already in one of your real keepers (so nothing new ever reaches Free Agents).
+2. In the app: Organize › Merge plan › **Keep instead** on MM Test Keeper (makes it a keeper for the test). Don't run a merge.
+3. Open MM Test Keeper, swipe one song left, Review › Apply. Because the song is already in another keeper, it is just taken out of the test playlist; nothing is copied into Free Agents. Check Spotify: the test playlist has 1 song, the song is still in its real keeper, Free Agents is unchanged.
+4. Cleanup: Organize › Merge plan › **Merge instead** on MM Test Keeper (back to not kept), then delete the playlist in the Spotify app. Its app session is ignored once the playlist is gone.
+5. Optional Free Agents path test only if needed: use a song not in any keeper, then in Free Agents swipe it left and delete it permanently in final review (it was never in Free Agents before the test, so Free Agents ends exactly as it started).
 
 ## Known limits
 
