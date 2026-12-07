@@ -9,7 +9,7 @@ const SCOPES = [
   'user-library-read', 'user-library-modify'   // Liked Songs (added in 1.1; needs one new login)
 ].join(' ');
 const API = 'https://api.spotify.com/v1';
-const APP_VERSION = '1.2.2';   // keep in sync with version.json
+const APP_VERSION = '1.3.0';   // keep in sync with version.json
 const HOLDING_NAME = 'Music Manager Holding';   // retired: its songs get merged into Free Agents
 const FREE_AGENTS_NAME = 'Free Agents';
 // Playlists that stay. Everything else gets merged into Free Agents. Can be changed per playlist on the merge screen.
@@ -654,6 +654,7 @@ async function openSession(pid, name) {
     const r = reconcile(sess, buildFromEntries(entries));
     if (r.added || r.dropped) note = `Updated from Spotify: ${r.added} new${r.dropped ? `, ${r.dropped} no longer here` : ''}.`;
     sess.snap = snap;   // null if the list wasn't fresh, so the next open re-reads
+    if (sess.restored) { note = 'Restored from a backup and rechecked with Spotify. Review before applying.'; delete sess.restored; }
   } else if (!unchanged) note = err && err.rateLimited ? "Spotify has paused the app, so this is your saved list. Previews play until the pause ends." : "Couldn't reach Spotify, so this is your saved list. Changes are rechecked before anything is applied.";
   S = sess;
   applyMemory(S);
@@ -1549,22 +1550,36 @@ async function copyExport() {
 
 // ================= BACKUP =================
 // Read-only. Saves every playlist you own (names + every song) to a file you keep, and a compact copy on this phone.
+// Backup file, format version 2 (see BACKUP_FORMAT in README):
+//  - playlists: every playlist you own with every song (read from Spotify now; left out if offline or paused)
+//  - state: this app's own data for your account (settings, keepers, progress, decisions, history, recovery records)
+// Never included: login tokens, the app ID, usage counts or anything from another account.
 async function makeBackup(progress) {
-  me = me || await api('GET', '/me');
-  const mine = (await pageAll('/me/playlists?limit=50')).filter(p => p.owner?.id === me.id);
-  const out = { app: 'Music Manager', version: 1, at: new Date().toISOString(), user: me.id, playlists: [] };
-  let i = 0;
-  for (const p of mine) {
-    progress(`Reading ${++i} of ${mine.length}…`);
-    const items = await pageAll(`/playlists/${p.id}/items?limit=50`);
-    out.playlists.push({ id: p.id, name: p.name, description: decodeEntities(p.description || ''), public: !!p.public,
-      songs: items.map(e => { const t = entryTrack(e); return t ? { uri: t.uri, name: t.name, artist: (t.artists || []).map(a => a.name).join(', '),
-        added: e.added_at || null, ...(e.is_local || t.is_local ? { local: true } : {}) } : null; }).filter(Boolean) });
+  me = me || (LS.get('me') && LS.get('me').id ? LS.get('me') : null) || await api('GET', '/me');
+  const out = { app: 'Music Manager', format: BACKUP_FORMAT, version: BACKUP_VERSION, appVersion: APP_VERSION, at: new Date().toISOString(),
+                user: me.id, playlistsIncluded: true, playlists: [], state: backupState() };
+  try {
+    const mine = (await pageAll('/me/playlists?limit=50')).filter(p => p.owner?.id === me.id);
+    let i = 0;
+    for (const p of mine) {
+      progress(`Reading ${++i} of ${mine.length}…`);
+      const items = await pageAll(`/playlists/${p.id}/items?limit=50`);
+      out.playlists.push({ id: p.id, name: p.name, description: decodeEntities(p.description || ''), public: !!p.public,
+        songs: items.map(e => { const t = entryTrack(e); return t ? { uri: t.uri, name: t.name, artist: (t.artists || []).map(a => a.name).join(', '),
+          added: e.added_at || null, ...(e.is_local || t.is_local ? { local: true } : {}) } : null; }).filter(Boolean) });
+    }
+  } catch (e) {
+    if (!(e.rateLimited || e.offline)) throw e;
+    out.playlistsIncluded = false; out.playlists = []; out.playlistsNote = 'Spotify was unreachable, so playlist contents are not in this file. App progress is.';
   }
-  LS.set('backup_last', { at: out.at, user: me.id, playlists: out.playlists.map(p => ({ id: p.id, name: p.name, uris: p.songs.map(x => x.uri) })) });
+  LS.set('backup_last', { at: out.at, user: me.id, lists: out.playlists.length, songs: out.playlists.reduce((a, p) => a + p.songs.length, 0), full: out.playlistsIncluded });
   return out;
 }
-const backupInfo = () => { const b = LS.get('backup_last'); return b && isMine(b.user) ? { at: new Date(b.at), songs: b.playlists.reduce((a, p) => a + p.uris.length, 0), lists: b.playlists.length } : null; };
+const backupInfo = () => {
+  const b = LS.get('backup_last'); if (!b || !isMine(b.user)) return null;
+  const songs = b.songs != null ? b.songs : (b.playlists || []).reduce((a, p) => a + (p.uris || []).length, 0);   // older markers kept the whole list
+  return { at: new Date(b.at), songs, lists: b.lists != null ? b.lists : (b.playlists || []).length, full: b.full !== false };
+};
 // Two taps: the first reads everything (slow), the second hands the file to iOS (must happen right after a tap).
 function wireBackupButton(btn) {
   let file = null;
@@ -1574,7 +1589,7 @@ function wireBackupButton(btn) {
       try {
         if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: 'Music Manager backup' }); }
         else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.appendChild(a); a.click(); a.remove(); }
-        toast('Backup saved. A copy is also kept on this phone.');
+        toast('Backup saved.');
       } catch (e) { if (e.name !== 'AbortError') toast("Couldn't open the share sheet: " + e.message, 4500); }
       pinViewport(); return;
     }
@@ -1582,8 +1597,9 @@ function wireBackupButton(btn) {
     try {
       const data = await makeBackup(m => btn.textContent = m);
       const n = data.playlists.reduce((a, p) => a + p.songs.length, 0);
-      file = new File([JSON.stringify(data, null, 1)], `music-manager-backup-${dayKey(new Date())}.json`, { type: 'application/json' });
-      btn.textContent = `Save file (${plural(data.playlists.length, 'playlist')}, ${plural(n, 'song')})`;
+      file = new File([JSON.stringify(data)], `music-manager-backup-${dayKey(new Date())}.json`, { type: 'application/json' });
+      btn.textContent = data.playlistsIncluded ? `Save file (${plural(data.playlists.length, 'playlist')}, ${plural(n, 'song')})` : 'Save file (app progress only)';
+      if (!data.playlistsIncluded) toast("Spotify is unreachable, so this backup has your app progress but not playlist contents.", 5000);
       btn.classList.add('primary');
       toast('Backup ready. Tap again to save it to Files.');
     } catch (e) { btn.textContent = idle; toast('Backup failed: ' + e.message, 5000); }
@@ -1651,7 +1667,7 @@ $('btnExportCopy').onclick = copyExport;
 $('btnExportClose').onclick = () => $('exportSheet').classList.add('hidden');
 $('btnLogin').onclick = login;
 $('btnSettings').onclick = () => { $('appVersion').textContent = 'Music Manager ' + APP_VERSION; $('optAuto').checked = settings.autoplay; $('optSound').value = settings.sound; $('optStart').value = String(settings.start); $('optGoal').value = String(settings.goal);
-  const nDel = (LS.get('removed_log') || []).filter(x => !x.restored && isMine(x.user)).length; $('btnDeleted').textContent = nDel ? `Recently deleted (${nDel})` : 'Recently deleted'; $('sheet').classList.remove('hidden'); };
+  const nDel = (LS.get('removed_log') || []).filter(x => !x.restored && isMine(x.user)).length; const bk = backupInfo(); $('btnBackup').textContent = $('btnBackup').classList.contains('primary') ? $('btnBackup').textContent : bk ? `Save a backup (last: ${bk.at.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })})` : 'Save a backup'; $('btnDeleted').textContent = nDel ? `Recently deleted (${nDel})` : 'Recently deleted'; $('sheet').classList.remove('hidden'); };
 $('btnCloseSheet').onclick = () => $('sheet').classList.add('hidden');
 $('sheet').onclick = e => { if (e.target.id === 'sheet') $('sheet').classList.add('hidden'); };
 $('optAuto').onchange = e => { settings.autoplay = e.target.checked; LS.set('settings', settings); };

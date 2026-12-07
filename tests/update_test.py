@@ -1,9 +1,10 @@
 # Update path: a phone running the previous release opens the app after a new deploy: banner, Reload, new code, data kept.
 # Run: python3 -I tests/update_test.py <repo dir> <dir with previous release files>
-import sys, pathlib
+import sys, pathlib, json
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright
 NEW = pathlib.Path(sys.argv[1]); OLD = pathlib.Path(sys.argv[2]); SRC = {'d': OLD}
+OLDV = json.loads((OLD / 'version.json').read_text())['version']; NEWV = json.loads((NEW / 'version.json').read_text())['version']
 def serve(route):
     p = urlparse(route.request.url).path.replace('/music-manager/', '') or 'index.html'
     f = (NEW if p == 'version.json' else SRC['d']) / p     # the server already has the new version.json
@@ -25,16 +26,16 @@ with sync_playwright() as pw:
       localStorage.setItem('mm_client_id','"cid"'); localStorage.setItem('mm_settings', JSON.stringify({autoplay:false,start:0.5,goal:10})); }""")
     pg = ctx.new_page(); errs = []; pg.on('pageerror', lambda e: errs.append(str(e)))
     pg.goto('https://itsmegazord.github.io/music-manager/'); pg.wait_for_selector('.pcard', timeout=30000)
-    check(pg.evaluate('APP_VERSION') == '1.1.2', 'phone is running 1.1.2')
+    check(pg.evaluate('APP_VERSION') == OLDV, f'phone is running {OLDV}')
     pg.wait_for_selector('#updateBar:not(.hidden)', timeout=10000)
-    check(True, '1.1.2 shows "A new version is ready"')
+    check(True, f'{OLDV} shows "A new version is ready"')
     SRC['d'] = NEW
     pg.click('#btnUpdate'); pg.wait_for_selector('.pcard', timeout=30000); pg.wait_for_timeout(1500)
-    check(pg.evaluate('APP_VERSION') == '1.2.0', 'after Reload the phone runs 1.2.0')
+    check(pg.evaluate('APP_VERSION') == NEWV, f'after Reload the phone runs {NEWV}')
     check(pg.evaluate('location.search') == '', 'address is clean after the update')
-    check(pg.is_hidden('#updateBar'), 'no banner on 1.2.0')
+    check(pg.is_hidden('#updateBar'), f'no banner on {NEWV}')
     check(pg.evaluate("JSON.parse(localStorage.getItem('mm_settings')).goal") == 10, 'settings kept through the update')
-    check(pg.evaluate("navigator.serviceWorker.getRegistration().then(r => !!r)"), 'the offline helper registers on first 1.2.0 launch')
+    check(pg.evaluate("navigator.serviceWorker.getRegistration().then(r => !!r)"), 'the offline helper is registered after the update')
     check(not errs, f'no JS errors ({errs})')
     b.close()
 print('ALL PASS' if ok else 'SOME FAILED')

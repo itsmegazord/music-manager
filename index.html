@@ -16,7 +16,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-192.png">
 <title>Music Manager</title>
-<link rel="stylesheet" href="style.css?v=32">
+<link rel="stylesheet" href="style.css?v=33">
 </head>
 <body>
 <div id="bgArt" aria-hidden="true"></div>
@@ -204,7 +204,9 @@
       <select id="optStart"><option value="0">Beginning</option><option value="0.33">One third in</option><option value="0.5">Halfway</option></select></label>
     <label class="row"><span>Session goal</span>
       <select id="optGoal"><option value="10">10 songs</option><option value="20">20 songs</option><option value="50">50 songs</option><option value="0">No goal</option></select></label>
-    <button id="btnBackup">Save a backup of all playlists</button>
+    <button id="btnBackup">Save a backup</button>
+    <button id="btnRestore">Restore from a backup…</button>
+    <input type="file" id="restoreFile" accept=".json,application/json" hidden>
     <button id="btnDeleted">Recently deleted</button>
     <button id="btnInvite">Copy invite link for a friend</button>
     <button id="btnExport">Export my playlists</button>
@@ -268,9 +270,10 @@
   <button data-tab="activity"><span class="ti ti-act" aria-hidden="true"></span><span>Activity</span></button>
 </nav>
 
-<script src="app.js?v=32"></script>
-<script src="organize.js?v=32"></script>
-<script src="hub.js?v=32"></script>
-<script src="sw-register.js?v=32"></script>
+<script src="app.js?v=33"></script>
+<script src="organize.js?v=33"></script>
+<script src="hub.js?v=33"></script>
+<script src="backup.js?v=33"></script>
+<script src="sw-register.js?v=33"></script>
 </body>
 </html>

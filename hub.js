@@ -86,6 +86,7 @@ function dashHTML() {
   else if (fa) cont = { pid: fa.id, name: fa.name, sub: faP ? (faP.left ? `${plural(faP.left, 'song')} left to sort` : 'All sorted · review and apply') : 'Your review inbox' };
   return `<div class="dash">
     <div class="syncline ${sync.cls}" role="status"><span class="dot" aria-hidden="true"></span>${esc(sync.text)}</div>
+    ${backupNudge(heard + pendingN) ? `<button class="tipline" id="btnDashBackup">${esc(backupNudge(heard + pendingN))}</button>` : ''}
     ${interN ? `<button class="alertrow" data-tab="activity">⚠ ${plural(interN, 'change')} didn't finish. Tap to finish safely.</button>` : ''}
     ${cont ? `<button class="continue" id="btnContinue" data-id="${esc(cont.pid)}" data-name="${esc(cont.name)}">
       <span class="c-k">${lastP && lastP.left ? 'Continue where you left off' : 'Start sorting'}</span>
@@ -98,7 +99,15 @@ function dashHTML() {
       <button class="stat" data-tab="activity"><b>${nQ}</b><span>final review</span></button>
     </div></div>`;
 }
+// A quiet reminder when there's progress worth protecting and no backup for 30 days.
+function backupNudge(work) {
+  if (!work) return '';
+  const bk = backupInfo(), days = bk ? Math.floor((Date.now() - bk.at) / 864e5) : null;
+  if (bk && days < 30) return '';
+  return bk ? `Last backup ${days} days ago. Save one so a new phone can pick up where you left off.` : 'No backup yet. Save one so a new phone can pick up where you left off.';
+}
 function wireDash() {
+  if ($('btnDashBackup')) $('btnDashBackup').onclick = () => $('btnSettings').click();
   if ($('btnContinue')) $('btnContinue').onclick = () => openSession($('btnContinue').dataset.id, $('btnContinue').dataset.name);
   document.querySelectorAll('.dash [data-tab]').forEach(b => b.onclick = () => goTab(b.dataset.tab));
 }
