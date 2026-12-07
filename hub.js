@@ -12,7 +12,7 @@ function sessionKeys() {
 function pendingByPlaylist() {
   const out = [];
   for (const k of sessionKeys()) {
-    const s = LS.get(k); if (!s || !s.tracks || !isMine(s.user)) continue;
+    const s = readSession(k); if (!s || !s.tracks || !isMine(s.user)) continue;
     let rem = 0, file = 0, left = 0;
     for (const t of s.tracks) {
       const d = (s.decisions || {})[t.uri];
@@ -33,7 +33,7 @@ function libraryIndex() {
   for (const [pid, c] of Object.entries(cache)) if (mine.has(pid)) (c.uris || []).forEach(u => add(u, pid));
   const flags = new Map();
   for (const k of sessionKeys()) {
-    const s = LS.get(k); if (!s || !s.tracks || !isMine(s.user)) continue;
+    const s = readSession(k); if (!s || !s.tracks || !isMine(s.user)) continue;
     for (const t of s.tracks) {
       if ((s.applied || {})[t.uri] || (s.movedOut || {})[t.uri]) continue;
       add(t.uri, s.pid);
@@ -46,7 +46,7 @@ function libraryIndex() {
     if (!uri.startsWith('spotify:track:')) continue;
     const h0 = (ts[uri] || {}).h, h = h0 && isMine(h0.u) ? h0 : null, qd = q[uri] && mineQ(q[uri]);
     if (!where.has(uri) && !h && !qd) continue;   // songs of another account on this phone stay hidden
-    rows.push({ uri, name: m[0] || '', artist: m[1] || '', art: m[2] || '', in: [...(where.get(uri) || [])], heard: h || null,
+    rows.push({ uri, name: m[0] || '', artist: m[1] || '', art: unpackImg(m[2] || ''), in: [...(where.get(uri) || [])], heard: h || null,
       queued: !!qd, flag: flags.get(uri) || '' });
   }
   return rows;

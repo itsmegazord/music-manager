@@ -18,9 +18,33 @@ const KEPT_NAMES = ['João Félix', 'Yaya Touré', 'Sergio Busquets', "N'Golo Ka
 const REDIRECT_URI = location.origin + location.pathname.replace(/index\.html$/, '');
 
 const $ = id => document.getElementById(id);
+// Things that can be rebuilt from Spotify at any time. When storage is full these are dropped first,
+// so your decisions, progress and history keep saving.
+const REBUILDABLE = ['contents_cache', 'track_meta', 'diag'];
+let storageFull = false;
 const LS = {
-  get: k => { try { return JSON.parse(localStorage.getItem('mm_' + k)); } catch { return null; } },
-  set: (k, v) => { try { localStorage.setItem('mm_' + k, JSON.stringify(v)); return true; } catch { toast('Storage full: progress may not save'); return false; } },
+  get: k => {
+    let raw = null;
+    try { raw = localStorage.getItem('mm_' + k); } catch { return null; }
+    if (raw == null) return null;
+    try { return JSON.parse(raw); }
+    catch {   // unreadable: keep a copy instead of letting it be overwritten, and say so once
+      try { if (!localStorage.getItem('mm_damaged_' + k)) localStorage.setItem('mm_damaged_' + k, raw); } catch {}
+      setTimeout(() => toast('Some saved data on this phone was damaged. A copy was kept; see Activity.', 5000), 0);
+      return null;
+    }
+  },
+  set: (k, v) => {
+    const str = JSON.stringify(v);
+    try { localStorage.setItem('mm_' + k, str); if (storageFull) { storageFull = false; document.body.classList.remove('storage-full'); } return true; }
+    catch {
+      for (const r of REBUILDABLE) if (r !== k) { try { localStorage.removeItem('mm_' + r); } catch {} }
+      try { localStorage.setItem('mm_' + k, str); return true; } catch {}
+      storageFull = true; document.body.classList.add('storage-full');
+      toast("This phone's storage for Music Manager is full. Your latest change is kept until you close the app. Save a backup in Settings.", 7000);
+      return false;
+    }
+  },
   del: k => { try { localStorage.removeItem('mm_' + k); } catch {} }
 };
 const normName = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’‘`]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
@@ -366,13 +390,10 @@ async function playlistUriCounts(pid) {
 // Small per-song details kept on this phone so Library and search work without asking Spotify: [name, artist, small art].
 function trackMeta(t) {
   const imgs = (t.album && t.album.images) || [];
-  return [t.name || '', (t.artists || []).map(a => a.name).join(', '), (imgs.find(i => i.width && i.width <= 320) || imgs[imgs.length - 1] || {}).url || ''];
+  return [t.name || '', (t.artists || []).map(a => a.name).join(', '), packImg((imgs.find(i => i.width && i.width <= 320) || imgs[imgs.length - 1] || {}).url || '')];
 }
-function rememberMeta(tracks) {
-  const meta = LS.get('track_meta') || {}; let n = 0;
-  for (const t of tracks) if (t.uri && !meta[t.uri]) { meta[t.uri] = [t.name || '', t.artist || '', t.art || '']; n++; }
-  if (n) LS.set('track_meta', meta);
-}
+// Songs saved in a session already carry their details, so they don't need a second copy here.
+function rememberMeta() {}
 
 // ================= PLAYLIST PICKER =================
 let me = null;
@@ -459,7 +480,7 @@ async function loadPicker() {
       : 'Sort a few songs to start a streak';
     if (!owned.length) { $('plList').innerHTML = '<p class="dim pad">No playlists you own were found.</p>'; return; }
     const card = (p, hero) => {
-      const s = LS.get('session_' + p.id);
+      const s = readSession('session_' + p.id);
       const n = (p.items || p.tracks || {}).total;
       const img = (p.images || [])[0]?.url;
       let pct = 0, tag = '';
@@ -500,7 +521,30 @@ async function loadPicker() {
 //   addsApplied:{'uri|pid'}, movedOut:{uri}, auto:{uri} (kept because you filed it here earlier), queued:{uri:pid},
 //   flagged:[{uri,name,artist,reason,card}] (shown in "Needs a look") }
 let S = null;
-const save = () => S && LS.set('session_' + S.pid, S);
+// Sessions are saved compactly: song IDs, image-address prefixes and empty fields are rebuilt on load.
+// Older versions still read this form (missing fields are treated as empty), so rollback stays safe.
+const IMG_PREFIX = 'https://i.scdn.co/image/';
+const packImg = u => u && u.startsWith(IMG_PREFIX) ? u.slice(IMG_PREFIX.length) : (u || '');
+const unpackImg = u => !u ? '' : /^https?:/.test(u) ? u : IMG_PREFIX + u;
+function packTrack(t) {
+  const o = { uri: t.uri, name: t.name, artist: t.artist };
+  if (t.album) o.album = t.album; if (t.year) o.year = t.year;
+  const a = packImg(t.art), ab = packImg(t.artBig); if (a) o.art = a; if (ab && ab !== a) o.artBig = ab;
+  if (t.dur) o.dur = t.dur; if (t.added) o.added = t.added;
+  if (t.copies > 1) o.copies = t.copies; if (t.unavailable) o.unavailable = true; if (t.maybeDup) o.maybeDup = t.maybeDup;
+  return o;
+}
+function unpackTrack(t) {
+  const art = unpackImg(t.art);
+  return Object.assign({}, t, { id: t.id || (t.uri || '').split(':')[2] || '', art, artBig: unpackImg(t.artBig) || art,
+    copies: t.copies || 1, unavailable: !!t.unavailable, maybeDup: t.maybeDup || 0 });
+}
+function readSession(key) {
+  const s = LS.get(key); if (!s || !Array.isArray(s.tracks)) return s && typeof s === 'object' ? Object.assign(s, { tracks: [] }) : null;
+  s.tracks = s.tracks.filter(t => t && t.uri).map(unpackTrack);
+  return s;
+}
+const save = () => S && (S.updated = Date.now(), LS.set('session_' + S.pid, Object.assign({}, S, { tracks: S.tracks.map(packTrack) })));
 let openSeq = 0;
 
 // Playlist entries -> swipe cards + a "needs a look" group. Nothing is silently dropped.
@@ -565,7 +609,7 @@ async function openSession(pid, name) {
   show('swipe'); $('swTitle').textContent = name || ''; $('swProgress').textContent = 'Checking Spotify for changes…'; $('swBar').style.width = '0%';
   $('stack').innerHTML = '<div class="empty"><div><div class="spinner"></div><p>Loading songs…</p></div></div>';
   $('chips').innerHTML = ''; $('btnFlags').classList.add('hidden');
-  const saved = LS.get('session_' + pid);
+  const saved = readSession('session_' + pid);
   let entries = null, err = null;
   const snap = ownedFresh ? snapOf(pid) : null;
   const unchanged = !!(saved && snap && saved.snap === snap && saved.tracks && saved.tracks.length);
