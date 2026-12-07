@@ -12,7 +12,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-192.png">
 <title>Music Manager</title>
-<link rel="stylesheet" href="style.css?v=16">
+<link rel="stylesheet" href="style.css?v=20">
 </head>
 <body>
 <div id="bgArt" aria-hidden="true"></div>
@@ -57,6 +57,7 @@
   </header>
   <div class="progress"><div id="swBar"></div></div>
 
+  <button id="btnFlags" class="flagpill hidden"></button>
   <div id="stack" class="stack"></div>
 
   <div class="chips-wrap">
@@ -72,10 +73,10 @@
   <div id="ptime" class="tiny dim center-text">Tap ▶ to listen</div>
 
   <div class="actions">
-    <button id="btnUndo" class="act undo" aria-label="Undo">↺</button>
-    <button id="btnRemove" class="act remove" aria-label="Remove">✕</button>
-    <button id="btnSkip" class="act skip" aria-label="Skip">⤼</button>
-    <button id="btnKeep" class="act keep" aria-label="Keep">♥</button>
+    <label class="actw"><button id="btnUndo" class="act undo" aria-label="Undo">↺</button><span>Undo</span></label>
+    <label class="actw"><button id="btnRemove" class="act remove" aria-label="Remove">✕</button><span id="lblRemove">Remove</span></label>
+    <label class="actw"><button id="btnSkip" class="act skip" aria-label="Skip">⤼</button><span>Skip</span></label>
+    <label class="actw"><button id="btnKeep" class="act keep" aria-label="Keep">♥</button><span>Keep</span></label>
   </div>
 </section>
 
@@ -86,16 +87,10 @@
     <div class="bar-title"><div>Review changes</div><div id="rvSub" class="tiny dim"></div></div>
     <span style="width:40px"></span>
   </header>
-  <div class="list" id="rvScroll">
-    <h3 class="sec" id="rvAddHead">Add to other playlists</h3>
-    <p class="dim tiny" id="rvAddNote">Tap a song to cancel its additions.</p>
-    <div id="rvAdds"></div>
-    <h3 class="sec" id="rvRemHead">Remove</h3>
-    <p class="dim tiny" id="rvRemNote"></p>
-    <div id="rvList"></div>
-  </div>
+  <div class="list" id="rvScroll"><div id="rvBody"></div></div>
   <div class="footer">
     <button id="btnApply" class="primary">Apply changes</button>
+    <button id="btnDeleteFinal" class="danger-outline hidden">Delete permanently…</button>
   </div>
 </section>
 
@@ -182,6 +177,7 @@
     <button id="btnExport">Export my playlists</button>
     <button id="btnLogout">Log out</button>
     <button id="btnCloseSheet" class="primary">Close</button>
+    <p id="appVersion" class="tiny dim center-text" style="margin:0"></p>
   </div>
 </div>
 
@@ -211,15 +207,25 @@
 <div id="deletedSheet" class="sheet hidden">
   <div class="sheet-body org-sheet">
     <h3>Recently deleted</h3>
-    <p class="tiny dim" style="margin:0">Songs you deleted from Free Agents, newest first. Put one back and it returns to Free Agents.</p>
+    <p class="tiny dim" style="margin:0">Songs you deleted from Free Agents on this phone, newest first. Put back returns a song to Free Agents only, not to its old playlist or position.</p>
     <div id="deletedList" class="org-scroll"></div>
     <button id="btnDeletedClose" class="primary">Close</button>
   </div>
 </div>
 
+<div id="infoSheet" class="sheet hidden">
+  <div class="sheet-body org-sheet">
+    <h3 id="infoTitle"></h3>
+    <div id="infoBody" class="org-scroll"></div>
+    <button id="btnInfoClose" class="primary">Close</button>
+  </div>
+</div>
+
+<div id="updateBar" class="updatebar hidden"><span>A new version is ready.</span><button id="btnUpdate">Reload</button></div>
+
 <div id="toast" class="toast hidden"></div>
 
-<script src="app.js?v=17"></script>
-<script src="organize.js?v=17"></script>
+<script src="app.js?v=20"></script>
+<script src="organize.js?v=20"></script>
 </body>
 </html>
