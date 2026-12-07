@@ -9,7 +9,7 @@ const SCOPES = [
   'user-library-read', 'user-library-modify'   // Liked Songs (added in 1.1; needs one new login)
 ].join(' ');
 const API = 'https://api.spotify.com/v1';
-const APP_VERSION = '1.1.1';   // keep in sync with version.json
+const APP_VERSION = '1.1.2';   // keep in sync with version.json
 const HOLDING_NAME = 'Music Manager Holding';   // retired: its songs get merged into Free Agents
 const FREE_AGENTS_NAME = 'Free Agents';
 // Playlists that stay. Everything else gets merged into Free Agents. Can be changed per playlist on the merge screen.
@@ -124,7 +124,7 @@ async function handleRedirect() {
     await tokenRequest({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: REDIRECT_URI,
                          client_id: LS.get('client_id'), code_verifier: LS.get('verifier') });
   } catch (e) { toast(e.message, 5000); }
-  LS.del('verifier'); LS.del('state');
+  LS.del('verifier'); LS.del('state'); LS.del('me');   // a fresh login may be a different account
 }
 let refreshing = null;
 async function getToken() {
@@ -138,10 +138,15 @@ async function getToken() {
 }
 
 // ================= API =================
-// Spotify rate limit (429). Short waits are retried quietly. A long wait is saved on the phone and
-// every call is refused locally until it passes, so reloading can't make Spotify's timeout longer.
+// Spotify 429s come in two kinds:
+//  - rate limit: too many calls in ~30 seconds. Short Retry-After waits are retried quietly.
+//  - usage budget (Development Mode quota, body reason "QUOTA_EXCEEDED"): retrying only spends more.
+// Any 429 that isn't a short, readable wait stops all calls on this phone. Spotify's own wait is used when
+// readable; otherwise the pause grows each time the block is still there (strikes), and resets after a success.
 // Calls are also spaced out a little so big merges and Liked Songs reads don't burst.
-const MIN_GAP_MS = 150, MAX_QUIET_WAIT_S = 20, UNKNOWN_WAIT_S = 300;
+const MIN_GAP_MS = 150, MAX_QUIET_WAIT_S = 20;
+const RATE_STEPS_S = [300, 900, 3600, 3 * 3600];              // 5 min, 15 min, 1 h, 3 h
+const QUOTA_STEPS_S = [1800, 3600, 3 * 3600, 6 * 3600];       // 30 min, 1 h, 3 h, 6 h
 let lastCallAt = 0;
 function coolUntil() { return Number(LS.get('rateLimitUntil')) || 0; }
 function fmtWait(ms) {
@@ -154,7 +159,10 @@ function fmtWait(ms) {
 function rateLimitError() {
   const until = coolUntil(), left = until - Date.now();
   const at = new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  const err = new Error(`Spotify asked the app to pause for ${fmtWait(left)} (until ${at}). Close the app and come back then. Your playlists are fine.`);
+  const msg = LS.get('rateLimitKind') === 'quota'
+    ? `Spotify's usage limit for this app is used up for now. The app won't ask Spotify again for ${fmtWait(left)} (until ${at}). Your playlists are fine.`
+    : `Spotify asked the app to pause for ${fmtWait(left)} (until ${at}). The app won't ask again before then. Your playlists are fine.`;
+  const err = new Error(msg);
   err.status = 429; err.rateLimited = true; return err;
 }
 async function api(method, path, body, attempt = 0) {
@@ -175,9 +183,15 @@ async function api(method, path, body, attempt = 0) {
   if (r.status === 401 && attempt === 0) { const t = LS.get('token'); if (t) { t.expires = 0; LS.set('token', t); } return api(method, path, body, 1); }
   if (r.status === 429) {
     const ra = Number(r.headers.get('Retry-After'));   // seconds; may be unreadable from a web page
-    if (ra > 0 && ra <= MAX_QUIET_WAIT_S && attempt < 3) { await sleep((ra + 1) * 1000); return api(method, path, body, attempt + 1); }
-    if (!(ra > 0) && attempt < 2) { await sleep(5000 * (attempt + 1)); return api(method, path, body, attempt + 1); }
-    LS.set('rateLimitUntil', Date.now() + (ra > 0 ? ra : UNKNOWN_WAIT_S) * 1000);
+    let reason = ''; try { reason = ((await r.clone().json()) || {}).error?.reason || ''; } catch {}
+    const quota = reason === 'QUOTA_EXCEEDED';
+    if (!quota && ra > 0 && ra <= MAX_QUIET_WAIT_S && attempt < 3) { await sleep((ra + 1) * 1000); return api(method, path, body, attempt + 1); }
+    const strikes = Number(LS.get('rlStrikes')) || 0;
+    const steps = quota ? QUOTA_STEPS_S : RATE_STEPS_S;
+    const wait = ra > 0 ? Math.max(ra, quota ? steps[0] : 0) : steps[Math.min(strikes, steps.length - 1)];
+    LS.set('rlStrikes', strikes + 1);
+    LS.set('rateLimitKind', quota ? 'quota' : 'rate');
+    LS.set('rateLimitUntil', Date.now() + wait * 1000);
     throw rateLimitError();
   }
   if (r.status >= 500 && attempt < 4) {
@@ -187,6 +201,7 @@ async function api(method, path, body, attempt = 0) {
   const text = await r.text();
   let j = null; try { j = text ? JSON.parse(text) : null; } catch {}
   if (!r.ok) { const err = new Error((j && j.error && j.error.message) || `Spotify error ${r.status}`); err.status = r.status; throw err; }
+  if (LS.get('rlStrikes')) LS.del('rlStrikes');   // Spotify answered normally: next pause starts short again
   return j;
 }
 async function pageAll(url) {
@@ -223,12 +238,22 @@ async function playlistUriCounts(pid) {
 
 // ================= PLAYLIST PICKER =================
 let me = null;
-let owned = [];                 // [{id, name}] playlists you own (for chips)
+let owned = [];                 // [{id, name, snap}] playlists you own (for chips)
+let ownedFresh = false;         // owned (and its snapshot ids) came from Spotify during this visit
 const plContents = new Map();   // pid -> Set of track URIs (for "already in" check)
+// Spotify gives every playlist a snapshot id that changes whenever its songs change. Keeper contents are
+// remembered on this phone with that id and only re-read when it changes. Safety checks before changing
+// playlists (force) always read Spotify directly.
+const snapOf = pid => (owned.find(p => p.id === pid) || {}).snap || null;
 async function loadContents(pid, force) {
   if (!force && plContents.has(pid)) return plContents.get(pid);
+  const snap = snapOf(pid), cache = LS.get('contents_cache') || {};
+  if (!force && snap && cache[pid] && cache[pid].snap === snap) {
+    const set = new Set(cache[pid].uris); plContents.set(pid, set); return set;
+  }
   const set = new Set((await playlistUriCounts(pid)).keys());
   plContents.set(pid, set);
+  if (!force && snap && ownedFresh) { const c = LS.get('contents_cache') || {}; c[pid] = { snap, uris: [...set] }; LS.set('contents_cache', c); }
   return set;
 }
 let contentsLoading = false;
@@ -244,12 +269,24 @@ async function loadPicker() {
   show('picker');
   $('plList').innerHTML = '<p class="dim pad">Loading…</p>';
   try {
-    me = me || await api('GET', '/me');
-    const all = await pageAll('/me/playlists?limit=50');
-    const rank = p => isInboxName(p.name) ? 0 : isKept(p) ? 1 : 2;
-    owned = all.filter(p => p.owner && p.owner.id === me.id && p.name !== HOLDING_NAME && !p.name.startsWith('MM Test'))
-      .sort((a, b) => rank(a) - rank(b));
-    LS.set('owned', owned.map(p => ({ id: p.id, name: p.name })));
+    let notice = '';
+    try {
+      me = me || (LS.get('me') && LS.get('me').id ? LS.get('me') : null) || await api('GET', '/me');
+      const all = await pageAll('/me/playlists?limit=50');
+      const rank = p => isInboxName(p.name) ? 0 : isKept(p) ? 1 : 2;
+      owned = all.filter(p => p.owner && p.owner.id === me.id && p.name !== HOLDING_NAME && !p.name.startsWith('MM Test'))
+        .sort((a, b) => rank(a) - rank(b))
+        .map(p => ({ id: p.id, name: p.name, snap: p.snapshot_id || null, owner: { id: p.owner.id },
+          images: (p.images || []).slice(0, 1).map(i => ({ url: i.url })), items: { total: (p.items || p.tracks || {}).total } }));
+      ownedFresh = true;
+      LS.set('owned', owned); LS.set('me', { id: me.id, display_name: me.display_name });
+    } catch (e) {
+      // Paused or offline: show the playlists saved on this phone so swiping can continue.
+      const cached = LS.get('owned');
+      if (!(e.rateLimited || e.message.startsWith('Network')) || !cached || !cached.length || !cached[0].owner) throw e;
+      owned = cached; ownedFresh = false; me = me || LS.get('me') || {};
+      notice = `<div class="sumcard"><div class="tiny">${esc(e.message)} You can still swipe saved playlists. Sound and applying changes come back when the pause ends.</div></div>`;
+    }
     const first = (me.display_name || '').trim().split(/\s+/)[0];
     const hr = new Date().getHours();
     $('helloName').textContent = `${hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening'}${first ? ', ' + first : ''}`;
@@ -274,7 +311,7 @@ async function loadPicker() {
         ${pct ? `<div class="pbar"><div style="width:${pct}%"></div></div>` : ''}</div>${tag}</div>`;
     };
     const fa = owned.filter(p => isInboxName(p.name)), kept = owned.filter(isKept), rest = owned.filter(p => !isInboxName(p.name) && !isKept(p));
-    $('plList').innerHTML = (hasLiked() ? '' : `<div class="sumcard connect"><div><b>Connect Liked Songs</b></div>
+    $('plList').innerHTML = notice + (hasLiked() || notice ? '' : `<div class="sumcard connect"><div><b>Connect Liked Songs</b></div>
         <div class="tiny">So liked songs that aren't in a playlist get sorted too, and deleted songs lose their heart. Needs one quick login.</div>
         <button id="btnConnectLiked" class="primary">Connect (log in again)</button></div>`)
       + fa.map(p => card(p, true)).join('')
@@ -358,7 +395,9 @@ async function openSession(pid, name) {
   $('chips').innerHTML = ''; $('btnFlags').classList.add('hidden');
   const saved = LS.get('session_' + pid);
   let entries = null, err = null;
-  try { entries = await readPlaylistItems(pid); } catch (e) { err = e; }
+  const snap = ownedFresh ? snapOf(pid) : null;
+  const unchanged = !!(saved && snap && saved.snap === snap && saved.tracks && saved.tracks.length);
+  if (!unchanged) { try { entries = await readPlaylistItems(pid); } catch (e) { err = e; } }
   if (my !== openSeq) return;               // you left or opened another playlist meanwhile
   if (!entries && !saved) {
     $('swProgress').textContent = '';
@@ -375,7 +414,8 @@ async function openSession(pid, name) {
   if (entries) {
     const r = reconcile(sess, buildFromEntries(entries));
     if (r.added || r.dropped) note = `Updated from Spotify: ${r.added} new${r.dropped ? `, ${r.dropped} no longer here` : ''}.`;
-  } else note = "Couldn't reach Spotify, so this is your saved list. Changes are rechecked before anything is applied.";
+    sess.snap = snap;   // null if the list wasn't fresh, so the next open re-reads
+  } else if (!unchanged) note = "Couldn't reach Spotify, so this is your saved list. Changes are rechecked before anything is applied.";
   S = sess;
   applyMemory(S);
   S.index = nextUndecided(0);
@@ -1166,7 +1206,7 @@ $('btnCloseSheet').onclick = () => $('sheet').classList.add('hidden');
 $('sheet').onclick = e => { if (e.target.id === 'sheet') $('sheet').classList.add('hidden'); };
 $('optAuto').onchange = e => { settings.autoplay = e.target.checked; LS.set('settings', settings); };
 $('optStart').onchange = e => { settings.start = Number(e.target.value); LS.set('settings', settings); };
-$('btnLogout').onclick = () => { if (!confirm('Log out on this device? Your swipe progress is kept.')) return; LS.del('token'); me = null; $('sheet').classList.add('hidden'); show('login'); };
+$('btnLogout').onclick = () => { if (!confirm('Log out on this device? Your swipe progress is kept.')) return; LS.del('token'); LS.del('me'); me = null; $('sheet').classList.add('hidden'); show('login'); };
 $('btnBack').onclick = () => { pause(); S = null; loadPicker(); };
 $('btnReview').onclick = openReview;
 $('btnReviewBack').onclick = () => { show('swipe'); renderCards(); };
