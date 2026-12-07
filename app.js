@@ -9,7 +9,7 @@ const SCOPES = [
   'user-library-read', 'user-library-modify'   // Liked Songs (added in 1.1; needs one new login)
 ].join(' ');
 const API = 'https://api.spotify.com/v1';
-const APP_VERSION = '1.1.0';   // keep in sync with version.json
+const APP_VERSION = '1.1.1';   // keep in sync with version.json
 const HOLDING_NAME = 'Music Manager Holding';   // retired: its songs get merged into Free Agents
 const FREE_AGENTS_NAME = 'Free Agents';
 // Playlists that stay. Everything else gets merged into Free Agents. Can be changed per playlist on the merge screen.
@@ -138,7 +138,30 @@ async function getToken() {
 }
 
 // ================= API =================
+// Spotify rate limit (429). Short waits are retried quietly. A long wait is saved on the phone and
+// every call is refused locally until it passes, so reloading can't make Spotify's timeout longer.
+// Calls are also spaced out a little so big merges and Liked Songs reads don't burst.
+const MIN_GAP_MS = 150, MAX_QUIET_WAIT_S = 20, UNKNOWN_WAIT_S = 300;
+let lastCallAt = 0;
+function coolUntil() { return Number(LS.get('rateLimitUntil')) || 0; }
+function fmtWait(ms) {
+  const m = Math.ceil(ms / 60000);
+  if (m <= 1) return 'about a minute';
+  if (m < 60) return `about ${m} minutes`;
+  const h = Math.round(m / 60);
+  return `about ${h} hour${h === 1 ? '' : 's'}`;
+}
+function rateLimitError() {
+  const until = coolUntil(), left = until - Date.now();
+  const at = new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const err = new Error(`Spotify asked the app to pause for ${fmtWait(left)} (until ${at}). Close the app and come back then. Your playlists are fine.`);
+  err.status = 429; err.rateLimited = true; return err;
+}
 async function api(method, path, body, attempt = 0) {
+  if (coolUntil() > Date.now()) throw rateLimitError();
+  const gap = lastCallAt + MIN_GAP_MS - Date.now();
+  if (gap > 0) await sleep(gap);
+  lastCallAt = Date.now();
   let r;
   try {
     r = await fetch(path.startsWith('http') ? path : API + path, {
@@ -150,7 +173,14 @@ async function api(method, path, body, attempt = 0) {
     throw new Error('Network error. Check your connection.');
   }
   if (r.status === 401 && attempt === 0) { const t = LS.get('token'); if (t) { t.expires = 0; LS.set('token', t); } return api(method, path, body, 1); }
-  if ((r.status === 429 || r.status >= 500) && attempt < 4) {
+  if (r.status === 429) {
+    const ra = Number(r.headers.get('Retry-After'));   // seconds; may be unreadable from a web page
+    if (ra > 0 && ra <= MAX_QUIET_WAIT_S && attempt < 3) { await sleep((ra + 1) * 1000); return api(method, path, body, attempt + 1); }
+    if (!(ra > 0) && attempt < 2) { await sleep(5000 * (attempt + 1)); return api(method, path, body, attempt + 1); }
+    LS.set('rateLimitUntil', Date.now() + (ra > 0 ? ra : UNKNOWN_WAIT_S) * 1000);
+    throw rateLimitError();
+  }
+  if (r.status >= 500 && attempt < 4) {
     const wait = Math.min(30, Number(r.headers.get('Retry-After')) || 2 ** attempt) * 1000;
     await sleep(wait); return api(method, path, body, attempt + 1);
   }
