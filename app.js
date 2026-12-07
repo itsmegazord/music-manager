@@ -9,7 +9,7 @@ const SCOPES = [
   'user-library-read', 'user-library-modify'   // Liked Songs (added in 1.1; needs one new login)
 ].join(' ');
 const API = 'https://api.spotify.com/v1';
-const APP_VERSION = '1.2.1';   // keep in sync with version.json
+const APP_VERSION = '1.2.2';   // keep in sync with version.json
 const HOLDING_NAME = 'Music Manager Holding';   // retired: its songs get merged into Free Agents
 const FREE_AGENTS_NAME = 'Free Agents';
 // Playlists that stay. Everything else gets merged into Free Agents. Can be changed per playlist on the merge screen.
@@ -1042,6 +1042,8 @@ const usePreview = () => settings.sound === 'preview' || coolUntil() > Date.now(
 function loadEmbed(uri) {
   if (embedLoading) return embedLoading;
   embedLoading = new Promise((resolve, reject) => {
+    // If Spotify's player hasn't started within 10 s, say so instead of waiting forever.
+    const timer = setTimeout(() => reject(new Error("Spotify's preview player didn't load. Use Spotify ↗ to hear this song, or switch to Full songs.")), 10000);
     window.onSpotifyIframeApiReady = IFrameAPI => {
       const el = document.createElement('div'); $('previewBox').appendChild(el);
       IFrameAPI.createController(el, { uri, width: '100%', height: 80 }, ctl => {
@@ -1050,7 +1052,7 @@ function loadEmbed(uri) {
           const d = e.data || {}; embedPos = (d.position || 0) / 1000;
           if (previewMode) { setPlayIcon(!d.isPaused); if (d.duration) $('ptime').textContent = `Preview ${fmtTime(d.position)} / ${fmtTime(d.duration)}`; }
         });
-        resolve(ctl);
+        clearTimeout(timer); resolve(ctl);
       });
     };
     const sc = document.createElement('script'); sc.src = 'https://open.spotify.com/embed/iframe-api/v1'; sc.async = true;
@@ -1071,7 +1073,7 @@ async function playPreview(t, autoplay) {
     const ctl = await loadEmbed(t.uri);
     if (embedUri !== t.uri) { ctl.loadUri(t.uri); embedUri = t.uri; }
     if (autoplay) setTimeout(() => { try { ctl.play(); } catch {} }, embedUri === t.uri ? 300 : 0);
-  } catch (e) { $('ptime').textContent = e.message; }
+  } catch (e) { $('ptime').textContent = e.message; $('previewBox').classList.add('hidden'); setPlayIcon(false); diagEvent('preview', e.message.slice(0, 60)); }
 }
 function exitPreview() {
   previewMode = false;
