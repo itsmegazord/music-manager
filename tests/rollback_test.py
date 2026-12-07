@@ -1,4 +1,5 @@
-# Rollback rehearsal: data made by 1.2.0 opened by 1.1.2's code, then by 1.2.0 again. Fake Spotify only.
+# Rollback rehearsal: data made by this version opened by a previous release's code, then by this version again.
+# Labels say 1.1.2/1.2.0 for history; the old folder can hold any previous release. Fake Spotify only.
 # Run: python3 -I tests/rollback_test.py <repo dir> <dir with 1.1.2 files> <screenshot dir>
 import sys, pathlib, json
 from urllib.parse import urlparse
@@ -44,7 +45,8 @@ with sync_playwright() as pw:
     before = pg.evaluate("Object.fromEntries(Object.keys(localStorage).filter(k => k.startsWith('mm_')).map(k => [k, localStorage.getItem(k)]))")
     # 2. roll back to 1.1.2
     SRC['dir'] = OLD; pg.goto(BASE + '?u=1'); pg.wait_for_selector('.pcard[data-id="p_ron"]', timeout=30000)
-    check('1.1.2' in pg.evaluate('APP_VERSION'), '1.1.2 code is running')
+    OLDV = json.loads((OLD / 'version.json').read_text())['version']
+    check(pg.evaluate('APP_VERSION') == OLDV, f'previous release ({OLDV}) code is running')
     pg.click('.pcard[data-id="p_ron"]'); pg.wait_for_selector('#stack .card.top', timeout=30000); pg.wait_for_timeout(500)
     check('Song C' in pg.inner_text('#stack .card.top'), '1.1.2 resumes the 1.2.0 session at the right song')
     check('1 to remove' in pg.inner_text('#swProgress'), f'1.1.2 sees the pending removal ({pg.inner_text("#swProgress")})')

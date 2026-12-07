@@ -116,7 +116,7 @@ with sync_playwright() as pw:
     check(dl.value.suggested_filename.startswith('music-manager-backup-') and len(data['playlists']) == len(PL), f'backup file has every playlist ({len(data["playlists"])})')
     moust = next(x for x in data['playlists'] if x['name'] == '🥸')
     check([x['uri'] for x in moust['songs']] == uris('p_moust') and any(x.get('local') for x in moust['songs']), 'backup keeps every song in order, local files marked')
-    check(pg.evaluate("JSON.parse(localStorage.getItem('mm_backup_last')).playlists.length") == len(PL), 'compact copy kept on the phone')
+    check(pg.evaluate("JSON.parse(localStorage.getItem('mm_backup_last')).lists") == len(PL), 'backup marker kept on the phone (counts only, to save storage)')
     check(not writes, f'backup wrote nothing to Spotify ({writes})')
     pg.click('#btnMergeBack'); pg.click('#btnMergeOpen'); pg.wait_for_selector('#mgList .sumcard:not(.keepers)')
     check('✓ Backup saved' in pg.inner_text('#mgList'), 'merge screen shows backup saved')

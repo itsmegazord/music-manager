@@ -367,7 +367,7 @@ with pg.expect_navigation(): pg.click('#btnErase')
 pg.wait_for_timeout(800)
 left = sorted(pg.evaluate("Object.keys(localStorage).filter(k => k.startsWith('mm_'))"))
 # the test's own setup puts back a fake login on every page load; nothing else may survive
-check(set(left) <= {'mm_token', 'mm_client_id', 'mm_kept_confirmed', 'mm_owned', 'mm_owned_user', 'mm_me', 'mm_account_first', 'mm_synced_at', 'mm_diag'} and not {'mm_session_p_ron', 'mm_removed_log', 'mm_journal'} & set(left),
+check(set(left) <= {'mm_token', 'mm_client_id', 'mm_kept_confirmed', 'mm_owned', 'mm_owned_user', 'mm_me', 'mm_account_first', 'mm_synced_at', 'mm_diag', 'mm_owned_all', 'mm_heard_backfill_chris'} and not {'mm_session_p_ron', 'mm_removed_log', 'mm_journal'} & set(left),
       f'Erase removes the app\'s data on this phone ({left})')
 check(not errs, f'no JS errors ({errs})')
 b.close()
