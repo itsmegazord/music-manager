@@ -412,8 +412,6 @@ function trackMeta(t) {
   const imgs = (t.album && t.album.images) || [];
   return [t.name || '', (t.artists || []).map(a => a.name).join(', '), packImg((imgs.find(i => i.width && i.width <= 320) || imgs[imgs.length - 1] || {}).url || '')];
 }
-// Songs saved in a session already carry their details, so they don't need a second copy here.
-function rememberMeta() {}
 
 // ================= PLAYLIST PICKER =================
 let me = null;
@@ -663,7 +661,6 @@ async function openSession(pid, name) {
   if (!owned.length && isMine(LS.get('owned_user'))) owned = LS.get('owned') || [];
   sessionCount = 0; goalPending = false; sessStats = { keep: 0, remove: 0, skip: 0 };
   LS.set('last_session', { pid, name: S.name, at: Date.now(), user: acct() });
-  rememberMeta(S.tracks);
   renderCards();
   if (note) toast(note, 4500);
   loadAllContents();
@@ -1540,7 +1537,7 @@ async function exportPlaylists() {
     $('sheet').classList.add('hidden');
     $('exportSheet').classList.remove('hidden');
   } catch (e) { toast("Export failed: " + e.message, 5000); }
-  finally { btn.disabled = false; btn.textContent = 'Export my playlists'; }
+  finally { btn.disabled = false; btn.textContent = 'Export a playlist summary for ChatGPT'; }
 }
 async function copyExport() {
   const ta = $('exportText');
