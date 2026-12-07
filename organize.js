@@ -307,6 +307,7 @@ async function orgApply() {
     for (const pid of pids) { if (!byTarget.has(pid)) byTarget.set(pid, []); byTarget.get(pid).push(r.uri); }
   }
   $('orgBatch').classList.add('hidden');
+  journalBegin('organize', 'Filing from ' + src.name, { pid: src.id, name: src.name });
   show('apply');
   $('apLog').innerHTML = ''; $('apIcon').className = 'logo spin'; $('apIcon').textContent = '↻';
   $('apTitle').textContent = 'Applying…'; $('apMsg').textContent = 'Keep the app open until this finishes.';
@@ -345,6 +346,7 @@ async function orgApply() {
       } catch (e) { outFail = leaving.length; apLog(`Free Agents: couldn't take songs out (${e.message}). Their copies are safe.`); }
     }
   }
+  journalEnd(fail || outFail ? 'partial' : 'done', fail || outFail ? `${fail + outFail} not done` : `${ok} copied`);
   if (fail || outFail) {
     $('apIcon').className = 'logo bad'; $('apIcon').textContent = '!';
     $('apTitle').textContent = `${fail + outFail} change${fail + outFail === 1 ? '' : 's'} didn't go through`;
@@ -449,6 +451,7 @@ function orgMergeConfirm() {
   if (ok) orgMergeRun();
 }
 async function orgMergeRun() {
+  journalBegin('merge', 'Merge into Free Agents', {});
   show('apply');
   $('apLog').innerHTML = ''; $('apIcon').className = 'logo spin'; $('apIcon').textContent = '↻';
   $('apTitle').textContent = 'Merging into Free Agents…'; $('apMsg').textContent = 'Keep the app open until this finishes.';
@@ -473,7 +476,7 @@ async function orgMergeRun() {
     faNow = await loadContents(faId, true);
     // 2. Fresh look at kept playlists, so removals rely on what Spotify has right now
     const keptNow = new Set();
-    for (const p of P.kept) (await loadContents(p.id, true)).forEach(u => keptNow.add(u));
+    for (const p of P.kept) (await loadContents(p.id, 'fresh')).forEach(u => keptNow.add(u));
     // 3. Empty each merged playlist, but only songs verified in Free Agents or a kept playlist
     for (const c of P.per) {
       if (c.p.liked) { apLog(`Liked Songs: copied into Free Agents; no hearts removed.`); continue; }
@@ -494,6 +497,7 @@ async function orgMergeRun() {
       outFA = faOut.filter(u => g.gone.has(u)).length; bad += faOut.length - outFA;
       apLog(`Free Agents: took out ${outFA} already in kept playlists.`);
     }
+    journalEnd(bad ? 'partial' : 'done', bad ? `${bad} not done` : `${copied} in Free Agents`);
     if (bad) {
       $('apIcon').className = 'logo bad'; $('apIcon').textContent = '!';
       $('apTitle').textContent = `${bad} change${bad === 1 ? '' : 's'} didn't go through`;
@@ -505,6 +509,7 @@ async function orgMergeRun() {
       $('apMsg').textContent = `${emptied} taken out of old playlists${outFA ? `, ${outFA} out of Free Agents` : ''}. Next: organize Free Agents.`;
     }
   } catch (e) {
+    journalEnd('partial', e.message);
     $('apIcon').className = 'logo bad'; $('apIcon').textContent = '!';
     $('apTitle').textContent = 'Stopped';
     $('apMsg').textContent = `${e.message} Nothing is taken out without a verified copy. Try again to resume.`;
