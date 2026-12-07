@@ -298,7 +298,7 @@ let jCur = null, jBeatAt = 0;
 const journal = () => LS.get('journal') || [];
 function journalBegin(kind, title, ctx) {
   const j = journal();
-  jCur = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), kind, title, ...ctx,
+  jCur = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), kind, title, ...ctx, user: acct(),
            at: Date.now(), beat: Date.now(), status: 'running', steps: [] };
   j.push(jCur); LS.set('journal', j.slice(-60));
 }
@@ -308,7 +308,7 @@ function journalBeat() { if (jCur && Date.now() - jBeatAt > 5000) { jBeatAt = Da
 function journalEnd(status, summary) { if (!jCur) return; jCur.status = status; jCur.summary = summary || ''; jCur.end = Date.now(); journalWrite(); jCur = null; }
 // A run still marked "running" whose last sign of life is old was cut off (app closed, phone locked, crash).
 const JOURNAL_STALE_MS = 90 * 1000;
-const interrupted = () => journal().filter(x => x.status === 'running' && Date.now() - (x.beat || x.at) > JOURNAL_STALE_MS && (!jCur || jCur.id !== x.id));
+const interrupted = () => journal().filter(x => isMine(x.user) && x.status === 'running' && Date.now() - (x.beat || x.at) > JOURNAL_STALE_MS && (!jCur || jCur.id !== x.id));
 function dismissJournal(id) { const j = journal(); const x = j.find(e => e.id === id); if (x) { x.status = 'dismissed'; LS.set('journal', j); } }
 async function pageAll(url) {
   const out = [];
@@ -338,11 +338,20 @@ function markHeard(uri, d, pid) {
   const t = tstate(); const x = (t[uri] = t[uri] || {});
   x.h = { at: Date.now(), d, pid, ...(me && me.id ? { u: me.id } : {}) }; LS.set('tstate', t);
 }
-const heardInfo = uri => { const h = (tstate()[uri] || {}).h; return h && (!h.u || !me || !me.id || h.u === me.id) ? h : null; };
+const heardInfo = uri => { const h = (tstate()[uri] || {}).h; return h && isMine(h.u) ? h : null; };
 const delQueue = () => LS.get('del_queue') || {};
+// ---------- accounts on this phone ----------
+// Everything the app saves is tagged with the Spotify account it belongs to. Data saved before 1.2.0 has no tag and
+// belongs to the first account seen after the update (account_first). Another account never sees or acts on it.
+const acct = () => (me && me.id) || (LS.get('me') || {}).id || null;
+function isMine(u) {
+  const cur = acct(); if (!cur) return false;
+  return u ? u === cur : (LS.get('account_first') || cur) === cur;
+}
+const userKey = k => { const a = acct(); return a && a !== LS.get('account_first') ? `${k}__${a}` : k; };   // legacy keys stay for the first account
 function setQueued(uri, info) { const q = delQueue(); if (info) q[uri] = Object.assign(info, me && me.id && !info.user ? { user: me.id } : {}); else delete q[uri]; LS.set('del_queue', q); }
 // Entries saved by another Spotify account on this phone are left alone.
-const mineQ = x => !x || !x.user || !me || !me.id || x.user === me.id;
+const mineQ = x => !x || isMine(x.user);
 async function playlistUriCounts(pid) {
   const counts = new Map(), meta = LS.get('track_meta') || {};
   let metaChanged = false;
@@ -429,11 +438,13 @@ async function loadPicker() {
         .map(p => ({ id: p.id, name: p.name, snap: p.snapshot_id || null, owner: { id: p.owner.id },
           images: (p.images || []).slice(0, 1).map(i => ({ url: i.url })), items: { total: (p.items || p.tracks || {}).total } }));
       ownedFresh = true; ownedAt = Date.now(); snapsAt = Date.now();
-      LS.set('owned', owned); LS.set('me', { id: me.id, display_name: me.display_name }); LS.set('synced_at', Date.now());
+      if (!LS.get('account_first')) LS.set('account_first', me.id);
+      LS.set('owned', owned); LS.set('owned_user', me.id); LS.set('me', { id: me.id, display_name: me.display_name }); LS.set('synced_at', Date.now());
     } catch (e) {
       // Paused or offline: show the playlists saved on this phone so swiping can continue.
       if (!e.recent) {
-        const cached = LS.get('owned');
+        const who = (LS.get('me') || {}).id, ou = LS.get('owned_user');
+        const cached = who && (!ou ? who === (LS.get('account_first') || who) : ou === who) ? LS.get('owned') : null;   // never show another account's list
         if (!(e.rateLimited || e.offline || e.message.startsWith('Network')) || !cached || !cached.length) throw e;
         owned = cached; ownedFresh = false; me = me || LS.get('me') || {};
         notice = `<div class="sumcard notice" role="status"><div class="tiny">${esc(e.message)} You can still swipe saved playlists. ${e.rateLimited ? 'Full songs and applying changes come back when the pause ends.' : 'Applying changes comes back when you\'re online.'}</div></div>`;
@@ -441,7 +452,7 @@ async function loadPicker() {
     }
     const first = (me.display_name || '').trim().split(/\s+/)[0];
     const hr = new Date().getHours();
-    $('helloName').textContent = `${hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening'}${first ? ', ' + first : ''}`;
+    $('helloName').textContent = first ? `${hr < 12 ? 'Morning' : hr < 18 ? 'Hi' : 'Evening'}, ${first}` : 'Your music';
     const st = statsSummary();
     $('helloStats').textContent = st.today || st.streak
       ? `${st.streak ? `🔥 ${st.streak}-day streak · ` : ''}${plural(st.today, 'song')} sorted today`
@@ -472,7 +483,15 @@ async function loadPicker() {
     $('plList').querySelectorAll('.pcard').forEach(el => el.onclick = () => openSession(el.dataset.id, el.dataset.name));
     if ($('btnConnectLiked')) $('btnConnectLiked').onclick = login;   // your progress stays on this phone
     wireDash();
-  } catch (e) { $('plList').innerHTML = `<p class="dim pad">Couldn't load playlists: ${esc(e.message)}</p>`; }
+  } catch (e) {
+    const paused = e.rateLimited, off = e.offline || /^Network/.test(e.message);
+    $('plList').innerHTML = `<div class="emptystate" role="status"><div class="es-art" aria-hidden="true"></div>
+      <h3>${paused ? 'Spotify has paused the app' : off ? "You're offline" : "Couldn't load your playlists"}</h3>
+      <p class="dim">${esc(e.message)}</p>
+      ${paused ? '<p class="tiny dim">Playlists you open once are saved on this phone, so next time you can keep swiping during a pause.</p>'
+        : '<button class="primary" id="btnHomeRetry">Try again</button>'}</div>`;
+    if ($('btnHomeRetry')) $('btnHomeRetry').onclick = loadPicker;
+  }
 }
 
 // ================= SESSION =================
@@ -560,6 +579,7 @@ async function openSession(pid, name) {
     return;
   }
   const sess = saved || { pid, name, tracks: [], index: 0, decisions: {}, history: [], applied: {}, created: Date.now() };
+  if (!sess.user && acct()) sess.user = acct();   // only the owner can open a playlist, so the opener owns this session
   for (const k of ['adds', 'addsApplied', 'movedOut', 'auto', 'queued', 'decisions', 'applied']) sess[k] = sess[k] || {};
   sess.history = sess.history || []; sess.flagged = sess.flagged || [];
   sess.name = name || sess.name;
@@ -573,9 +593,9 @@ async function openSession(pid, name) {
   applyMemory(S);
   S.index = nextUndecided(0);
   save();
-  if (!owned.length) owned = LS.get('owned') || [];
+  if (!owned.length && isMine(LS.get('owned_user'))) owned = LS.get('owned') || [];
   sessionCount = 0; goalPending = false; sessStats = { keep: 0, remove: 0, skip: 0 };
-  LS.set('last_session', { pid, name: S.name, at: Date.now() });
+  LS.set('last_session', { pid, name: S.name, at: Date.now(), user: acct() });
   rememberMeta(S.tracks);
   renderCards();
   if (note) toast(note, 4500);
@@ -588,8 +608,8 @@ function startSound() {
   if (settings.sound === 'full') initPlayer().catch(e => { $('ptime').textContent = "Playback isn't available: " + e.message; });
 }
 function updateSoundUI() {
-  const m = settings.sound, silent = m === 'silent';
-  if ($('btnSound')) { $('btnSound').textContent = SOUND_LABEL[m]; $('btnSound').dataset.mode = m; $('btnSound').setAttribute('aria-label', 'Sound: ' + SOUND_LABEL[m] + '. Tap to change.'); }
+  const m = settings.sound, silent = m === 'silent', forced = m === 'full' && coolUntil() > Date.now();
+  if ($('btnSound')) { $('btnSound').textContent = forced ? 'Previews' : SOUND_LABEL[m]; $('btnSound').dataset.mode = forced ? 'preview' : m; $('btnSound').setAttribute('aria-label', 'Sound: ' + SOUND_LABEL[m] + '. Tap to change.'); }
   document.body.classList.toggle('silent', silent);
   const t = S && S.tracks[S.index];
   if ($('lnkSpotify')) { $('lnkSpotify').classList.toggle('hidden', !(t && t.id)); if (t && t.id) $('lnkSpotify').href = 'https://open.spotify.com/track/' + encodeURIComponent(t.id); }
@@ -689,7 +709,7 @@ function cardHTML(t, cls) {
   const h = heardInfo(t.uri), heard = h && h.pid !== S.pid
     ? `<span class="heard">Heard before · ${h.d === 'keep' ? 'kept' : 'rejected'} in ${esc(plName(h.pid))}</span>` : '';
   return `<div class="card ${cls}" data-uri="${esc(t.uri)}">
-    <div class="art" style="background-image:url('${esc(t.artBig || t.art)}')">
+    <div class="art${t.artBig || t.art ? '' : ' noart'}" ${t.artBig || t.art ? `style="background-image:url('${esc(t.artBig || t.art)}')"` : ''}>
       <div class="stamp keep">KEEP</div><div class="stamp remove">${faSession() ? 'DELETE' : 'REMOVE'}</div><div class="stamp skip">SKIP</div>
     </div>
     <div class="info">
@@ -1058,6 +1078,7 @@ function exitPreview() {
   if (embedCtl) try { embedCtl.pause(); } catch {}
   $('previewBox').classList.add('hidden');
   setPlayIcon(false); $('ptime').textContent = 'Full songs are back. Tap ▶ to listen';
+  updateSoundUI(); if (settings.sound !== 'silent') $('ptime').textContent = 'Full songs are back. Tap ▶ to listen';
   if (!player && settings.sound === 'full') initPlayer().catch(() => {});
 }
 
@@ -1164,18 +1185,18 @@ function openReview() {
 function apLog(msg) { const d = document.createElement('div'); d.textContent = msg; $('apLog').appendChild(d); $('apLog').scrollTop = 1e9; journalStep(msg); }
 // Finds your Free Agents playlist, or creates a private one if it doesn't exist.
 async function getFreeAgentsId() {
-  let id = LS.get('fa_id');
+  let id = LS.get(userKey('fa_id'));
   if (id) {
     try { const p = await api('GET', `/playlists/${id}?fields=id,name`); if (p && p.id && isInboxName(p.name)) return id; } catch {}
   }
   me = me || await api('GET', '/me');
   const all = (await pageAll('/me/playlists?limit=50')).filter(p => p.owner?.id === me.id);
   const found = all.find(p => p.name === FREE_AGENTS_NAME) || all.find(p => isInboxName(p.name));
-  if (found) { LS.set('fa_id', found.id); return found.id; }
+  if (found) { LS.set(userKey('fa_id'), found.id); return found.id; }
   const created = await api('POST', '/me/playlists', { name: FREE_AGENTS_NAME, public: false,
     description: "Songs that don't have a playlist yet. Sorted with Music Manager." });
   apLog(`Created private playlist "${FREE_AGENTS_NAME}".`);
-  LS.set('fa_id', created.id);
+  LS.set(userKey('fa_id'), created.id);
   return created.id;
 }
 const chunks = (arr, n) => Array.from({ length: Math.ceil(arr.length / n) }, (_, i) => arr.slice(i * n, i * n + n));
@@ -1242,7 +1263,7 @@ async function likeVerified(uris) {
 function logRemoved(tracks) {
   const log = LS.get('removed_log') || [];
   const at = new Date().toISOString();
-  tracks.forEach(t => log.push({ uri: t.uri, name: t.name, artist: t.artist, at, ...(t.unliked ? { unliked: true } : {}) }));
+  tracks.forEach(t => log.push({ uri: t.uri, name: t.name, artist: t.artist, at, user: acct(), from: t.from || undefined, ...(t.unliked ? { unliked: true } : {}) }));
   LS.set('removed_log', log.slice(-2000));
 }
 
@@ -1367,6 +1388,7 @@ async function applyDeletions() {
         }
       } catch (e) { bad++; apBad(`Liked Songs: couldn't remove hearts (${e.message}). The songs are out of Free Agents.`); }
     }
+    gone.forEach(t => { if (S.queued[t.uri]) t.from = plName(S.queued[t.uri]); });
     logRemoved(gone.filter(t => !inKeeper.has(t.uri)));
     save();
     apFinish(bad, `Deleted ${plural(gone.length, 'song')}`, "They won't play when you shuffle your playlists. Listed in Settings › Recently deleted; Put back returns a song to Free Agents (and Liked Songs if it was liked), not its old playlist or position.", applyDeletions);
@@ -1430,10 +1452,10 @@ async function makeBackup(progress) {
       songs: items.map(e => { const t = entryTrack(e); return t ? { uri: t.uri, name: t.name, artist: (t.artists || []).map(a => a.name).join(', '),
         added: e.added_at || null, ...(e.is_local || t.is_local ? { local: true } : {}) } : null; }).filter(Boolean) });
   }
-  LS.set('backup_last', { at: out.at, playlists: out.playlists.map(p => ({ id: p.id, name: p.name, uris: p.songs.map(x => x.uri) })) });
+  LS.set('backup_last', { at: out.at, user: me.id, playlists: out.playlists.map(p => ({ id: p.id, name: p.name, uris: p.songs.map(x => x.uri) })) });
   return out;
 }
-const backupInfo = () => { const b = LS.get('backup_last'); return b ? { at: new Date(b.at), songs: b.playlists.reduce((a, p) => a + p.uris.length, 0), lists: b.playlists.length } : null; };
+const backupInfo = () => { const b = LS.get('backup_last'); return b && isMine(b.user) ? { at: new Date(b.at), songs: b.playlists.reduce((a, p) => a + p.uris.length, 0), lists: b.playlists.length } : null; };
 // Two taps: the first reads everything (slow), the second hands the file to iOS (must happen right after a tap).
 function wireBackupButton(btn) {
   let file = null;
@@ -1463,9 +1485,9 @@ function wireBackupButton(btn) {
 // ================= RECENTLY DELETED =================
 function openDeleted() {
   const log = LS.get('removed_log') || [];
-  const items = log.map((x, i) => ({ ...x, i })).reverse();
+  const items = log.map((x, i) => ({ ...x, i })).filter(x => isMine(x.user)).reverse();
   $('deletedList').innerHTML = items.length ? items.map(x => `<div class="item"><div class="meta">
-      <div class="t ellipsis">${esc(x.name)}</div><div class="s ellipsis">${esc(x.artist)} · ${new Date(x.at).toLocaleDateString()}</div></div>
+      <div class="t ellipsis">${esc(x.name)}</div><div class="s ellipsis">${esc(x.artist)} · ${new Date(x.at).toLocaleDateString()}${x.from ? ' · was in ' + esc(x.from) : ''}${x.unliked ? ' · was liked' : ''}</div></div>
       ${x.restored ? '<span class="tag">Back</span>' : `<button class="pill" data-i="${x.i}">Put back</button>`}</div>`).join('')
     : '<p class="dim">Nothing deleted yet.</p>';
   $('deletedList').querySelectorAll('[data-i]').forEach(b => b.onclick = async () => {
@@ -1498,7 +1520,11 @@ async function checkForUpdate() {
   } catch {}
 }
 // Progress lives in this phone's storage, so reloading never loses it. The query string skips any cached page.
-$('btnUpdate').onclick = () => location.replace(REDIRECT_URI + '?u=' + Date.now());
+// Never reload in the middle of a change to Spotify; your decisions are saved, so reloading otherwise loses nothing.
+$('btnUpdate').onclick = () => {
+  if (jCur) { toast('Changes are being applied. Reload when they finish.', 4000); return; }
+  location.replace(REDIRECT_URI + '?u=' + Date.now());
+};
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); });
 wireBackupButton($('btnBackup'));
 $('btnDeletedClose').onclick = () => $('deletedSheet').classList.add('hidden');
@@ -1516,13 +1542,22 @@ $('btnExportCopy').onclick = copyExport;
 $('btnExportClose').onclick = () => $('exportSheet').classList.add('hidden');
 $('btnLogin').onclick = login;
 $('btnSettings').onclick = () => { $('appVersion').textContent = 'Music Manager ' + APP_VERSION; $('optAuto').checked = settings.autoplay; $('optSound').value = settings.sound; $('optStart').value = String(settings.start); $('optGoal').value = String(settings.goal);
-  const nDel = (LS.get('removed_log') || []).filter(x => !x.restored).length; $('btnDeleted').textContent = nDel ? `Recently deleted (${nDel})` : 'Recently deleted'; $('sheet').classList.remove('hidden'); };
+  const nDel = (LS.get('removed_log') || []).filter(x => !x.restored && isMine(x.user)).length; $('btnDeleted').textContent = nDel ? `Recently deleted (${nDel})` : 'Recently deleted'; $('sheet').classList.remove('hidden'); };
 $('btnCloseSheet').onclick = () => $('sheet').classList.add('hidden');
 $('sheet').onclick = e => { if (e.target.id === 'sheet') $('sheet').classList.add('hidden'); };
 $('optAuto').onchange = e => { settings.autoplay = e.target.checked; LS.set('settings', settings); };
 $('optSound').onchange = e => setSound(e.target.value);
 $('btnSound').onclick = cycleSound;
 $('optStart').onchange = e => { settings.start = Number(e.target.value); LS.set('settings', settings); };
+// Removes every trace of the app on this phone: login, progress, history, backups marker, offline copy.
+// Spotify itself is not touched. Asked twice because it can't be undone.
+$('btnErase').onclick = async () => {
+  if (!confirm('Erase Music Manager from this phone?\n\nYour login, swipe progress, decisions not yet applied, history and Recently deleted list are removed. Your Spotify playlists are not changed.')) { pinViewport(); return; }
+  if (!confirm('This can\'t be undone. Erase now?')) { pinViewport(); return; }
+  try { Object.keys(localStorage).filter(k => k.startsWith('mm_')).forEach(k => localStorage.removeItem(k)); } catch {}
+  try { (await caches.keys()).filter(k => k.startsWith('mm-shell-')).forEach(k => caches.delete(k)); } catch {}
+  location.replace(REDIRECT_URI);
+};
 $('btnLogout').onclick = () => { if (!confirm('Log out on this device? Your swipe progress is kept.')) return; LS.del('token'); LS.del('me'); me = null; $('sheet').classList.add('hidden'); show('login'); };
 $('btnBack').onclick = () => { pause(); S = null; loadPicker(); };
 $('btnReview').onclick = openReview;

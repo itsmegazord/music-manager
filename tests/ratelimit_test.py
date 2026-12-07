@@ -65,7 +65,7 @@ def fresh():
 
 def home_text(pg):
     pg.wait_for_function("""() => { const t = document.querySelector('#plList')?.innerText || '';
-        return t.includes("Couldn't load") || document.querySelector('#plList .pcard'); }""", timeout=30000)
+        return t.includes("Couldn't load") || document.querySelector('#plList .pcard') || document.querySelector('#plList .emptystate'); }""", timeout=30000)
     return pg.inner_text('#plList')
 
 # 1. Short wait: retried quietly, loads normally

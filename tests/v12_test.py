@@ -18,7 +18,7 @@ STATE = {}
 def reset():
     STATE.clear()
     STATE.update(pl={'p_fa': ['Free Agents', ['E']], 'p_ron': ['Ronaldinho', ['L', 'A', 'B', 'C', 'D']], 'p_yaya': ['Yaya Touré', ['F', 'B']]},
-                 snaps={}, mode=None, calls=[], posts=0)
+                 snaps={}, mode=None, calls=[], posts=0, user='chris', other={'p_k': ['Kenna Mix', ['G', 'H']]})
     for p in STATE['pl']: STATE['snaps'][p] = 's0'
 def bump(pid): STATE['snaps'][pid] = 's' + str(int(STATE['snaps'][pid][1:]) + 1)
 
@@ -46,12 +46,14 @@ def handle(route):
         pid = m.group(1); gone = {i['uri'].split(':')[2] for i in json.loads(req.post_data)['items']}
         STATE['pl'][pid][1] = [x for x in STATE['pl'][pid][1] if x not in gone]; bump(pid)
         return route.fulfill(headers=h, json={'snapshot_id': STATE['snaps'][pid]})
-    if path == '/me': return route.fulfill(headers=h, json={'id': 'chris', 'display_name': 'Chris Moreno'})
+    if path == '/me': return route.fulfill(headers=h, json={'id': STATE['user'], 'display_name': 'Chris Moreno' if STATE['user'] == 'chris' else 'Kenna'})
     if path == '/me/playlists':
-        return route.fulfill(headers=h, json={'items': [{'id': pid, 'name': v[0], 'owner': {'id': 'chris'}, 'public': False, 'images': [],
-            'items': {'total': len(v[1])}, 'snapshot_id': STATE['snaps'][pid]} for pid, v in STATE['pl'].items()], 'next': None})
+        src = STATE['pl'] if STATE['user'] == 'chris' else STATE['other']
+        return route.fulfill(headers=h, json={'items': [{'id': pid, 'name': v[0], 'owner': {'id': STATE['user']}, 'public': False, 'images': [],
+            'items': {'total': len(v[1])}, 'snapshot_id': STATE['snaps'].get(pid, 's0')} for pid, v in src.items()], 'next': None})
     if m and req.method == 'GET':
-        return route.fulfill(headers=h, json={'items': [TR[x] for x in STATE['pl'][m.group(1)][1]], 'next': None})
+        src = STATE['pl'] if m.group(1) in STATE['pl'] else STATE['other']
+        return route.fulfill(headers=h, json={'items': [TR[x] for x in src[m.group(1)][1]], 'next': None})
     m2 = re.match(r'/playlists/([^/]+)$', path)
     if m2: return route.fulfill(headers=h, json={'id': m2.group(1), 'name': STATE['pl'][m2.group(1)][0]})
     return route.fulfill(status=404, headers=h, json={'error': {'message': 'nf'}})
@@ -295,6 +297,79 @@ STATE['calls'].clear(); open_pl(pg, 'p_ron'); pg.click('#btnPlay'); pg.wait_for_
 check(not any('/me/player' in c for c in STATE['calls']) and 'SDK LOAD' not in STATE['calls'], f'preview mode: no player, no playback requests ({STATE["calls"]})')
 check(pg.evaluate("JSON.parse(localStorage.getItem('mm_settings')).sound") == 'preview', 'sound mode is remembered')
 check(pg.get_attribute('#lnkSpotify', 'href').startswith('https://open.spotify.com/track/'), 'Open in Spotify links to the song on the card')
+b.close()
+
+# ---------- 10. Two Spotify accounts on one phone: nothing leaks between them ----------
+reset()
+b, pg, errs = fresh(csp=False)
+pg.goto(BASE); wait_home(pg); open_pl(pg, 'p_ron')
+pg.click('#btnKeep'); pg.wait_for_timeout(350); pg.click('#btnRemove'); pg.wait_for_timeout(350)
+pg.evaluate("""localStorage.setItem('mm_removed_log', JSON.stringify([{uri:'spotify:track:Z',name:'Chris Deleted Song',artist:'X',at:new Date().toISOString(),user:'chris'}]));
+  localStorage.setItem('mm_del_queue', JSON.stringify({'spotify:track:C':{from:'p_ron',fromName:'Ronaldinho',name:'Song C',artist:'Artist C',at:1}}));
+  localStorage.setItem('mm_journal', JSON.stringify([{id:'j1',kind:'apply',pid:'p_ron',name:'Ronaldinho',at:1,beat:1,status:'running',steps:[]}]));""")
+pg.click('#btnBack'); wait_home(pg)
+check('chris' == pg.evaluate("JSON.parse(localStorage.getItem('mm_account_first'))"), 'the first account after the update owns the older data')
+# Kenna logs in on the same phone (a login clears the remembered profile, as handleRedirect does)
+STATE['user'] = 'kenna'; pg.evaluate("localStorage.removeItem('mm_me')"); pg.reload(); pg.wait_for_selector('#plList .pcard', timeout=30000); pg.wait_for_timeout(400)
+home = pg.inner_text('#plList')
+check('Kenna Mix' in home and 'Ronaldinho' not in home, f'the second account sees only its own playlists')
+check("didn't finish" not in home, "the other account's interrupted run is not shown")
+stats = pg.inner_text('.stats3')
+check('0\nto apply' in stats and '0\nfinal review' in stats, f'no pending changes or final review from the other account ({stats!r})')
+pg.click('#btnSettings'); pg.wait_for_timeout(200)
+check(pg.inner_text('#btnDeleted').strip() == 'Recently deleted', 'Recently deleted shows nothing from the other account')
+pg.click('#btnDeleted'); check('Chris Deleted Song' not in pg.inner_text('#deletedList'), 'the other account cannot Put back those songs')
+pg.click('#btnDeletedClose')
+pg.click('#tabbar [data-tab=library]'); pg.wait_for_timeout(300)
+lib = pg.inner_text('#libList')
+check('Song A' not in lib and 'Extremely Long' not in lib, 'Library shows nothing from the other account')
+pg.click('#tabbar [data-tab=activity]'); pg.wait_for_timeout(300)
+act = pg.inner_text('#actBody')
+check('Ronaldinho' not in act and 'Finish safely' not in act, 'Activity shows nothing from the other account')
+# Chris logs back in: everything is still there
+STATE['user'] = 'chris'; pg.evaluate("localStorage.removeItem('mm_me')"); pg.reload(); wait_home(pg)
+home = pg.inner_text('#plList')
+check("didn't finish" in home and 'Ronaldinho' in home, 'back on the first account, its data is all there')
+pg.click('#btnSettings'); check('Recently deleted (1)' in pg.inner_text('#btnDeleted'), 'and its Recently deleted list')
+pg.click('#btnCloseSheet')
+# a pause during a login switch never shows the other account's saved playlists
+STATE['user'] = 'kenna'; pg.evaluate("localStorage.removeItem('mm_me'); localStorage.setItem('mm_rateLimitUntil', String(Date.now()+1800e3))"); pg.reload()
+pg.wait_for_timeout(2500)
+check('Ronaldinho' not in pg.inner_text('#plList'), 'during a pause right after a different login, the saved list of the other account is not shown')
+check(not errs, f'no JS errors ({errs})')
+b.close()
+
+# ---------- 11. An update can't cut off a running change ----------
+reset()
+b, pg, errs = fresh(csp=False)
+pg.goto(BASE); wait_home(pg); open_pl(pg, 'p_ron')
+pg.click('#btnRemove'); pg.wait_for_timeout(350)
+pg.evaluate("journalBegin('apply', 'test', {}); document.getElementById('updateBar').classList.remove('hidden')")
+url = pg.url; pg.click('#btnUpdate'); pg.wait_for_timeout(600)
+check(pg.url == url and 'Reload when they finish' in pg.inner_text('#toast'), 'Reload is refused while changes are being applied')
+pg.evaluate("journalEnd('done', 'x')"); pg.click('#btnUpdate'); pg.wait_for_load_state(); wait_home(pg)
+s = pg.evaluate("JSON.parse(localStorage.getItem('mm_session_p_ron'))")
+check(s['decisions'].get('spotify:track:L') == 'remove', 'after the update reload, unapplied decisions are still there')
+b.close()
+
+# ---------- 12. Backup has no credentials; Erase removes everything on the phone ----------
+reset()
+b, pg, errs = fresh(csp=False)
+pg.goto(BASE); wait_home(pg)
+bk = pg.evaluate("makeBackup(() => {}).then(d => JSON.stringify(d))")
+check(not any(x in bk for x in ('SECRET_ACCESS', 'SECRET_REFRESH', 'CLIENTID123')), 'backup file contains no login or app ID')
+d = json.loads(bk)
+check(sorted(p['id'] for p in d['playlists']) == ['p_fa', 'p_ron', 'p_yaya'] and all(s.get('uri') for p in d['playlists'] for s in p['songs']),
+      'backup lists every owned playlist with every song link (enough to rebuild them)')
+pg.evaluate("localStorage.setItem('mm_session_p_ron', '{}'); localStorage.setItem('mm_removed_log', '[]'); localStorage.setItem('mm_journal', '[]')")
+pg.click('#btnSettings')
+with pg.expect_navigation(): pg.click('#btnErase')
+pg.wait_for_timeout(800)
+left = sorted(pg.evaluate("Object.keys(localStorage).filter(k => k.startsWith('mm_'))"))
+# the test's own setup puts back a fake login on every page load; nothing else may survive
+check(set(left) <= {'mm_token', 'mm_client_id', 'mm_kept_confirmed', 'mm_owned', 'mm_owned_user', 'mm_me', 'mm_account_first', 'mm_synced_at', 'mm_diag'} and not {'mm_session_p_ron', 'mm_removed_log', 'mm_journal'} & set(left),
+      f'Erase removes the app\'s data on this phone ({left})')
+check(not errs, f'no JS errors ({errs})')
 b.close()
 
 PW.stop()

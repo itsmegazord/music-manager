@@ -30,6 +30,10 @@ with sync_playwright() as pw:
     pg.wait_for_function('navigator.serviceWorker.ready.then(() => true)', timeout=15000)
     pg.reload(); pg.wait_for_selector('.pcard', timeout=30000)
     check(pg.evaluate('!!navigator.serviceWorker.controller'), 'the offline helper is installed after the first visit')
+    keys = pg.evaluate("caches.keys().then(ns => Promise.all(ns.map(n => caches.open(n).then(c => c.keys()).then(r => r.map(x => n + ' ' + new URL(x.url).pathname))))).then(a => a.flat())")
+    print('cached:', keys)
+    check(keys and all(k.startswith('mm-shell-') and '/music-manager/' in k for k in keys), 'only the app\'s own files are stored offline')
+    check(not any(x in ' '.join(keys) for x in ('spotify', 'token', 'version.json', '/v1/')), 'no Spotify responses, tokens or update checks are stored')
     ctx.set_offline(True)
     try: pg.reload(); pg.wait_for_selector('.pcard', timeout=20000); loaded = True
     except Exception as e: loaded = False; print(e)

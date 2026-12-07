@@ -12,7 +12,7 @@ function sessionKeys() {
 function pendingByPlaylist() {
   const out = [];
   for (const k of sessionKeys()) {
-    const s = LS.get(k); if (!s || !s.tracks) continue;
+    const s = LS.get(k); if (!s || !s.tracks || !isMine(s.user)) continue;
     let rem = 0, file = 0, left = 0;
     for (const t of s.tracks) {
       const d = (s.decisions || {})[t.uri];
@@ -29,10 +29,11 @@ function libraryIndex() {
   const where = new Map();   // uri -> Set(pid)
   const add = (u, pid) => { if (!where.has(u)) where.set(u, new Set()); where.get(u).add(pid); };
   const cache = LS.get('contents_cache') || {};
-  for (const [pid, c] of Object.entries(cache)) (c.uris || []).forEach(u => add(u, pid));
+  const mine = new Set(ownedList().map(p => p.id));
+  for (const [pid, c] of Object.entries(cache)) if (mine.has(pid)) (c.uris || []).forEach(u => add(u, pid));
   const flags = new Map();
   for (const k of sessionKeys()) {
-    const s = LS.get(k); if (!s || !s.tracks) continue;
+    const s = LS.get(k); if (!s || !s.tracks || !isMine(s.user)) continue;
     for (const t of s.tracks) {
       if ((s.applied || {})[t.uri] || (s.movedOut || {})[t.uri]) continue;
       add(t.uri, s.pid);
@@ -43,13 +44,14 @@ function libraryIndex() {
   const rows = [];
   for (const [uri, m] of Object.entries(meta)) {
     if (!uri.startsWith('spotify:track:')) continue;
-    const h = (ts[uri] || {}).h;
+    const h0 = (ts[uri] || {}).h, h = h0 && isMine(h0.u) ? h0 : null, qd = q[uri] && mineQ(q[uri]);
+    if (!where.has(uri) && !h && !qd) continue;   // songs of another account on this phone stay hidden
     rows.push({ uri, name: m[0] || '', artist: m[1] || '', art: m[2] || '', in: [...(where.get(uri) || [])], heard: h || null,
-      queued: !!q[uri], flag: flags.get(uri) || '' });
+      queued: !!qd, flag: flags.get(uri) || '' });
   }
   return rows;
 }
-const ownedList = () => (owned && owned.length ? owned : LS.get('owned') || []);
+const ownedList = () => (owned && owned.length ? owned : isMine(LS.get('owned_user')) ? LS.get('owned') || [] : []);
 const nameOf = pid => (ownedList().find(p => p.id === pid) || {}).name || 'a playlist';
 function ago(ms) {
   const s = Math.round((Date.now() - ms) / 1000);
@@ -68,7 +70,7 @@ function syncState() {
 
 // ---------- Home dashboard ----------
 function dashHTML() {
-  const pend = pendingByPlaylist(), last = LS.get('last_session');
+  const pend = pendingByPlaylist(), last0 = LS.get('last_session'), last = last0 && isMine(last0.user) ? last0 : null;
   const pendingN = pend.reduce((a, p) => a + p.rem + p.file, 0);
   const lastP = last && pend.find(p => p.pid === last.pid);
   const fa = ownedList().find(p => isInboxName(p.name));
@@ -104,7 +106,7 @@ function goTab(t) {
   pause();
   if (t === 'home') { S = null; loadPicker(); }
   else if (t === 'review') {
-    const last = LS.get('last_session'), fa = ownedList().find(p => isInboxName(p.name));
+    const l0 = LS.get('last_session'), last = l0 && isMine(l0.user) ? l0 : null, fa = ownedList().find(p => isInboxName(p.name));
     const target = last && LS.get('session_' + last.pid) ? last : fa ? { pid: fa.id, name: fa.name } : null;
     if (target) openSession(target.pid, target.name); else { toast('Pick a playlist to start.'); loadPicker(); }
   }
@@ -182,8 +184,8 @@ const KIND_LABEL = { apply: 'Apply changes', delete: 'Permanent delete', organiz
 function openActivity() {
   show('activity');
   const sync = syncState(), inter = interrupted(), pend = pendingByPlaylist().filter(p => p.rem + p.file);
-  const j = journal().filter(x => x.status !== 'dismissed' && x.status !== 'running').slice(-12).reverse();
-  const nQ = Object.values(delQueue()).filter(mineQ).length, nDel = (LS.get('removed_log') || []).filter(x => !x.restored).length;
+  const j = journal().filter(x => isMine(x.user) && x.status !== 'dismissed' && x.status !== 'running').slice(-12).reverse();
+  const nQ = Object.values(delQueue()).filter(mineQ).length, nDel = (LS.get('removed_log') || []).filter(x => !x.restored && isMine(x.user)).length;
   const d = diagGet();
   const topOps = Object.entries(d.todayOps).sort((a, b) => b[1] - a[1]).slice(0, 6);
   const hitRate = d.hits + d.misses ? Math.round(d.hits / (d.hits + d.misses) * 100) : null;
