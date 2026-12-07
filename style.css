@@ -221,3 +221,7 @@ button.danger-outline { background:transparent; color:var(--red); border:1.5px s
 .sumcard.connect { background:linear-gradient(135deg, rgba(30,215,96,.22), rgba(79,172,254,.18)); margin:4px 0 8px; }
 .likerow { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 4px; font-size:14px; }
 .likerow input { width:24px; height:24px; flex:none; }
+
+/* 1.1.2: Spotify preview player shown while the app is paused */
+.previewbox { margin:6px 16px 0; border-radius:12px; overflow:hidden; min-height:80px; }
+.previewbox iframe { display:block; border:0; }

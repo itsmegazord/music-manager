@@ -415,7 +415,7 @@ async function openSession(pid, name) {
     const r = reconcile(sess, buildFromEntries(entries));
     if (r.added || r.dropped) note = `Updated from Spotify: ${r.added} new${r.dropped ? `, ${r.dropped} no longer here` : ''}.`;
     sess.snap = snap;   // null if the list wasn't fresh, so the next open re-reads
-  } else if (!unchanged) note = "Couldn't reach Spotify, so this is your saved list. Changes are rechecked before anything is applied.";
+  } else if (!unchanged) note = err && err.rateLimited ? "Spotify has paused the app, so this is your saved list. Previews play until the pause ends." : "Couldn't reach Spotify, so this is your saved list. Changes are rechecked before anything is applied.";
   S = sess;
   applyMemory(S);
   S.index = nextUndecided(0);
@@ -547,8 +547,14 @@ function renderCards() {
   sel = new Set((S.adds[cur.uri] || []).filter(pid => !S.addsApplied[cur.uri + '|' + pid])); // restores picks after undo
   $('chips').scrollLeft = 0;
   renderChips();
-  if (playerReady && settings.autoplay && userStartedPlayback) playCurrent();
-  else setPlayIcon(false);
+  if (usePreview()) {
+    if (previewMode || userStartedPlayback) playPreview(cur, settings.autoplay && userStartedPlayback);
+    else setPlayIcon(false);
+  } else {
+    if (previewMode) exitPreview();
+    if (playerReady && settings.autoplay && userStartedPlayback) playCurrent();
+    else setPlayIcon(false);
+  }
 }
 
 function decide(kind) {
@@ -692,7 +698,14 @@ function initPlayer() {
       player.addListener('account_error', () => toast('Playback needs Spotify Premium.', 4500));
       player.addListener('playback_error', () => toast("That song couldn't play. It may be unavailable. You can still keep or remove it."));
       player.addListener('autoplay_failed', () => { setPlayIcon(false); toast('Tap ▶ to start audio'); });
-      player.addListener('player_state_changed', s => { lastState = s; setPlayIcon(!!(s && !s.paused)); if (s && s.paused && s.position > 0 && s.track_window?.current_track) pausedAt = { uri: s.track_window.current_track.uri, pos: s.position }; });
+      player.addListener('player_state_changed', s => {
+        // The player holds a queue of upcoming songs. If it moves on by itself (a song ended), stop:
+        // the card on screen decides what plays.
+        const cur = S && S.tracks[S.index];
+        if (s && !s.paused && !advancing && !previewMode && cur && s.track_window?.current_track && !sameSong(s.track_window.current_track, cur.uri)) {
+          player.pause().catch(() => {}); setPlayIcon(false); lastState = s; return;
+        }
+        lastState = s; setPlayIcon(!!(s && !s.paused)); if (s && s.paused && s.position > 0 && s.track_window?.current_track) pausedAt = { uri: s.track_window.current_track.uri, pos: s.position }; });
       player.connect();
     };
     const sc = document.createElement('script'); sc.src = 'https://sdk.scdn.co/spotify-player.js';
@@ -710,15 +723,52 @@ async function reconnect() {
 }
 // Sends the current card's song to this app's player (also takes playback back from other devices).
 let pausedAt = null; // { uri, pos } remembered when you pause, so resume continues from there
+// Budget saver: one Spotify call queues the next songs (up to 50). Swiping then moves the player to the next
+// song with the player's own skip, which doesn't go through the Web API. A new queue is sent only when the
+// next card isn't the player's next song (after undo, skip-backs, or the end of the queue).
+const QUEUE_LEN = 50;
+let advancing = false;
+const sameSong = (tr, uri) => !!tr && (tr.uri === uri || tr.linked_from?.uri === uri);
+function upcomingUris(n = QUEUE_LEN) {
+  const out = [S.tracks[S.index].uri];
+  for (let i = S.index + 1; i < S.tracks.length && out.length < n; i++) {
+    const t = S.tracks[i]; if (!S.decisions[t.uri] && !t.unavailable && !out.includes(t.uri)) out.push(t.uri);
+  }
+  return out;
+}
+async function advanceTo(t, pos) {
+  const s = await player.getCurrentState().catch(() => null);
+  const next = s?.track_window?.next_tracks || [];
+  if (!s || !next.length || !sameSong(next[0], t.uri)) return false;
+  advancing = true;
+  try {
+    await player.nextTrack();
+    for (let i = 0; i < 15; i++) {
+      await sleep(200);
+      const s2 = await player.getCurrentState().catch(() => null);
+      if (s2 && sameSong(s2.track_window?.current_track, t.uri)) {
+        if (pos) await player.seek(pos);
+        if (s2.paused) await player.resume();
+        return true;
+      }
+    }
+    return false;
+  } finally { advancing = false; }
+}
 async function playCurrent(retry = true) {
   const t = S && S.tracks[S.index]; if (!t) return;
+  if (usePreview()) return playPreview(t, true);
   if (!playerReady) { try { await waitReady(8000); } catch { if (retry) { await reconnect(); return playCurrent(false); } } }
   const pos = pausedAt && pausedAt.uri === t.uri && pausedAt.pos < t.dur - 3000 ? pausedAt.pos
     : settings.start > 0 && t.dur > 60000 ? Math.floor(t.dur * settings.start) : 0;
   try {
-    await api('PUT', `/me/player/play?device_id=${deviceId}`, { uris: [t.uri], position_ms: pos });
+    if (await advanceTo(t, pos).catch(() => false)) { setPlayIcon(true); return; }
+    advancing = true;   // until our new queue starts, don't treat the old song as "moved on"
+    try { await api('PUT', `/me/player/play?device_id=${deviceId}`, { uris: upcomingUris(), offset: { position: 0 }, position_ms: pos }); }
+    finally { setTimeout(() => { advancing = false; }, 1500); }
     setPlayIcon(true);
   } catch (e) {
+    if (e.rateLimited) return playPreview(t, true);
     if (retry && (e.status === 404 || e.status === 502)) { await reconnect().catch(() => {}); return playCurrent(false); }
     // 403 is usually temporary ("Restriction violated" while another play command is still starting): wait and retry once.
     if (retry && e.status === 403) { await sleep(700); return playCurrent(false); }
@@ -730,6 +780,15 @@ async function playCurrent(retry = true) {
   }
 }
 function onPlayTap() {
+  if (usePreview() || previewMode) {
+    const cur = S && S.tracks[S.index]; if (!cur) return;
+    userStartedPlayback = true;
+    if (usePreview()) {
+      if (embedCtl && embedUri === cur.uri) embedCtl.togglePlay(); else playPreview(cur, true);
+      return;
+    }
+    exitPreview();
+  }
   // MUST be synchronous and first: unlocks audio on iOS for this tap.
   try { if (player && player.activateElement) player.activateElement(); } catch {}
   (async () => {
@@ -753,12 +812,60 @@ function onPlayTap() {
   })();
 }
 async function seekBy(ms) {
+  if (previewMode) { if (embedCtl) embedCtl.seek(Math.max(0, embedPos + ms / 1000)); return; }
   if (!player) return;
   const s = await player.getCurrentState(); if (!s) { toast('Tap ▶ first'); return; }
   await player.seek(Math.max(0, Math.min(s.duration - 1000, s.position + ms)));
 }
-function pause() { if (player && playing) player.pause().catch(() => {}); }
+function pause() { if (player && playing) player.pause().catch(() => {}); if (embedCtl) try { embedCtl.pause(); } catch {} }
+
+// ---------- 30-second previews while Spotify pauses the app ----------
+// Spotify's embedded player doesn't use the app's Web API budget. On iPhone it plays 30-second previews.
+// It's shown in place of the player while a pause is on, and its own green button works if ours can't start it.
+let embedCtl = null, embedLoading = null, embedUri = null, embedPos = 0, previewMode = false;
+const usePreview = () => coolUntil() > Date.now();
+function loadEmbed(uri) {
+  if (embedLoading) return embedLoading;
+  embedLoading = new Promise((resolve, reject) => {
+    window.onSpotifyIframeApiReady = IFrameAPI => {
+      const el = document.createElement('div'); $('previewBox').appendChild(el);
+      IFrameAPI.createController(el, { uri, width: '100%', height: 80 }, ctl => {
+        embedCtl = ctl; embedUri = uri;
+        ctl.addListener('playback_update', e => {
+          const d = e.data || {}; embedPos = (d.position || 0) / 1000;
+          if (previewMode) { setPlayIcon(!d.isPaused); if (d.duration) $('ptime').textContent = `Preview ${fmtTime(d.position)} / ${fmtTime(d.duration)}`; }
+        });
+        resolve(ctl);
+      });
+    };
+    const sc = document.createElement('script'); sc.src = 'https://open.spotify.com/embed/iframe-api/v1'; sc.async = true;
+    sc.onerror = () => reject(new Error("Couldn't load Spotify's preview player"));
+    document.body.appendChild(sc);
+  }).catch(e => { embedLoading = null; throw e; });
+  return embedLoading;
+}
+async function playPreview(t, autoplay) {
+  if (!previewMode) {
+    previewMode = true;
+    if (player && playing) player.pause().catch(() => {});
+    $('previewBox').classList.remove('hidden');
+    $('ptime').textContent = '30-second previews while Spotify pauses the app. If it doesn\'t start, tap the green button.';
+  }
+  try {
+    const ctl = await loadEmbed(t.uri);
+    if (embedUri !== t.uri) { ctl.loadUri(t.uri); embedUri = t.uri; }
+    if (autoplay) setTimeout(() => { try { ctl.play(); } catch {} }, embedUri === t.uri ? 300 : 0);
+  } catch (e) { $('ptime').textContent = e.message; }
+}
+function exitPreview() {
+  previewMode = false;
+  if (embedCtl) try { embedCtl.pause(); } catch {}
+  $('previewBox').classList.add('hidden');
+  setPlayIcon(false); $('ptime').textContent = 'Full songs are back. Tap ▶ to listen';
+}
+
 setInterval(async () => {
+  if (previewMode) { if (!usePreview() && $('v-swipe').classList.contains('active')) exitPreview(); return; }
   if (!player || !playerReady || !$('v-swipe').classList.contains('active')) return;
   const s = await player.getCurrentState().catch(() => null);
   if (s && s.track_window?.current_track) $('ptime').textContent = `${fmtTime(s.position)} / ${fmtTime(s.duration)}`;
