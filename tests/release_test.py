@@ -193,6 +193,8 @@ with sync_playwright() as pw:
     q = pg.evaluate("JSON.parse(localStorage.getItem('mm_del_queue'))")
     check(tu('X2') in q and tu('S2') not in q, 'only X2 queued for final delete review; S2 not queued')
     pg.click('#btnApplyDone'); pg.click('#btnBack'); pg.wait_for_selector('#plList .pcard')
+    try: pg.wait_for_function("() => document.querySelector('#plList .pcard').innerText.includes('waiting for final review')", timeout=5000)   # Home refreshes in place
+    except Exception: pass
     check('1 waiting for final review' in pg.inner_text('#plList .pcard >> nth=0'), 'Free Agents card shows 1 waiting for final review')
 
     # ===== Blocker 3: final review in Free Agents =====
