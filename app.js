@@ -8,7 +8,7 @@ const SCOPES = [
   'streaming', 'user-read-playback-state', 'user-modify-playback-state'
 ].join(' ');
 const API = 'https://api.spotify.com/v1';
-const APP_VERSION = '1.0.0';   // keep in sync with version.json
+const APP_VERSION = '1.0.1';   // keep in sync with version.json
 const HOLDING_NAME = 'Music Manager Holding';   // retired: its songs get merged into Free Agents
 const FREE_AGENTS_NAME = 'Free Agents';
 // Playlists that stay. Everything else gets merged into Free Agents. Can be changed per playlist on the merge screen.
@@ -642,8 +642,13 @@ async function playCurrent(retry = true) {
     setPlayIcon(true);
   } catch (e) {
     if (retry && (e.status === 404 || e.status === 502)) { await reconnect().catch(() => {}); return playCurrent(false); }
+    // 403 is usually temporary ("Restriction violated" while another play command is still starting): wait and retry once.
+    if (retry && e.status === 403) { await sleep(700); return playCurrent(false); }
     setPlayIcon(false);
-    toast(e.status === 403 ? 'Playing in the app needs Spotify Premium.' : e.status === 404 ? "Couldn't reach the player. Tap ▶ again." : "Couldn't play: " + e.message, 4500);
+    const premium = /premium/i.test(e.message || '');
+    toast(premium ? 'Spotify says playing here needs Premium on this account.'
+      : e.status === 404 ? "Couldn't reach the player. Tap ▶ again."
+      : `Spotify didn't play this song (${e.message}). Tap ▶ to try again.`, 5000);
   }
 }
 function onPlayTap() {
