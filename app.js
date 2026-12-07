@@ -9,7 +9,7 @@ const SCOPES = [
   'user-library-read', 'user-library-modify'   // Liked Songs (added in 1.1; needs one new login)
 ].join(' ');
 const API = 'https://api.spotify.com/v1';
-const APP_VERSION = '1.2.0';   // keep in sync with version.json
+const APP_VERSION = '1.2.1';   // keep in sync with version.json
 const HOLDING_NAME = 'Music Manager Holding';   // retired: its songs get merged into Free Agents
 const FREE_AGENTS_NAME = 'Free Agents';
 // Playlists that stay. Everything else gets merged into Free Agents. Can be changed per playlist on the merge screen.
@@ -709,7 +709,7 @@ function cardHTML(t, cls) {
   const h = heardInfo(t.uri), heard = h && h.pid !== S.pid
     ? `<span class="heard">Heard before · ${h.d === 'keep' ? 'kept' : 'rejected'} in ${esc(plName(h.pid))}</span>` : '';
   return `<div class="card ${cls}" data-uri="${esc(t.uri)}">
-    <div class="art${t.artBig || t.art ? '' : ' noart'}" ${t.artBig || t.art ? `style="background-image:url('${esc(t.artBig || t.art)}')"` : ''}>
+    <div class="art${t.artBig || t.art ? '' : ' noart'}" ${t.artBig || t.art ? `style="--art:url('${esc(t.artBig || t.art)}')"` : ''}>
       <div class="stamp keep">KEEP</div><div class="stamp remove">${faSession() ? 'DELETE' : 'REMOVE'}</div><div class="stamp skip">SKIP</div>
     </div>
     <div class="info">
