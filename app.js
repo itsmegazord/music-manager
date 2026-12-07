@@ -5,10 +5,11 @@ const SCOPES = [
   'user-read-private', 'user-read-email',
   'playlist-read-private', 'playlist-read-collaborative',
   'playlist-modify-private', 'playlist-modify-public',
-  'streaming', 'user-read-playback-state', 'user-modify-playback-state'
+  'streaming', 'user-read-playback-state', 'user-modify-playback-state',
+  'user-library-read', 'user-library-modify'   // Liked Songs (added in 1.1; needs one new login)
 ].join(' ');
 const API = 'https://api.spotify.com/v1';
-const APP_VERSION = '1.0.1';   // keep in sync with version.json
+const APP_VERSION = '1.1.0';   // keep in sync with version.json
 const HOLDING_NAME = 'Music Manager Holding';   // retired: its songs get merged into Free Agents
 const FREE_AGENTS_NAME = 'Free Agents';
 // Playlists that stay. Everything else gets merged into Free Agents. Can be changed per playlist on the merge screen.
@@ -31,6 +32,8 @@ function isKept(p) {
   if (p.id in o) return !!o[p.id];
   return KEPT_NAMES.some(k => normName(k) === normName(p.name));
 }
+// Liked Songs needs the two library permissions; logins from before 1.1 don't have them.
+const hasLiked = () => { const sc = (LS.get('token') || {}).scope || ''; return sc.includes('user-library-read') && sc.includes('user-library-modify'); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtTime = ms => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
@@ -108,6 +111,7 @@ async function tokenRequest(body) {
     throw new Error(why);
   }
   LS.set('token', { access: j.access_token, refresh: j.refresh_token || (LS.get('token') || {}).refresh,
+                    scope: j.scope || (LS.get('token') || {}).scope || '',
                     expires: Date.now() + (j.expires_in - 60) * 1000 });
 }
 async function handleRedirect() {
@@ -240,10 +244,14 @@ async function loadPicker() {
         ${pct ? `<div class="pbar"><div style="width:${pct}%"></div></div>` : ''}</div>${tag}</div>`;
     };
     const fa = owned.filter(p => isInboxName(p.name)), kept = owned.filter(isKept), rest = owned.filter(p => !isInboxName(p.name) && !isKept(p));
-    $('plList').innerHTML = fa.map(p => card(p, true)).join('')
+    $('plList').innerHTML = (hasLiked() ? '' : `<div class="sumcard connect"><div><b>Connect Liked Songs</b></div>
+        <div class="tiny">So liked songs that aren't in a playlist get sorted too, and deleted songs lose their heart. Needs one quick login.</div>
+        <button id="btnConnectLiked" class="primary">Connect (log in again)</button></div>`)
+      + fa.map(p => card(p, true)).join('')
       + (kept.length ? `<h3 class="sec">Keepers</h3><div class="pgrid">${kept.map(p => card(p)).join('')}</div>` : '')
       + (rest.length ? `<h3 class="sec">${kept.length ? 'Everything else' : 'Your playlists'}</h3><div class="pgrid">${rest.map(p => card(p)).join('')}</div>` : '');
     $('plList').querySelectorAll('.pcard').forEach(el => el.onclick = () => openSession(el.dataset.id, el.dataset.name));
+    if ($('btnConnectLiked')) $('btnConnectLiked').onclick = login;   // your progress stays on this phone
   } catch (e) { $('plList').innerHTML = `<p class="dim pad">Couldn't load playlists: ${esc(e.message)}</p>`; }
 }
 
@@ -722,6 +730,7 @@ function refreshReviewButton() {
   $('btnDeleteFinal').textContent = `Delete ${plural(st.deletes.length, 'song')} permanently…`;
   $('rvSub').textContent = st.fa ? `${st.moves.length + st.outOnly.length} to file · ${st.deletes.length} to delete` : `${st.adds.length} to copy · ${st.removes.length} to remove`;
 }
+let reviewLiked = new Set();
 function openReview() {
   pause();
   const st = reviewState(), fa = st.fa;
@@ -742,7 +751,10 @@ function openReview() {
   if (fa && st.deletes.length) h += sec(`Delete permanently (${st.deletes.length})`,
     "Separate step with its own confirmation. They leave Free Agents and won't be in any of your playlists; they stay on Spotify. Tap a song to keep it in Free Agents, or ↺ to swipe it again.",
     '<div data-g="del">' + st.deletes.map(t => row(t, `<div class="s warnc">${S.queued[t.uri] ? 'Rejected in ' + esc(plName(S.queued[t.uri])) : 'Swiped left here'}</div>`,
-      `<button class="pill again" data-again="${esc(t.uri)}" aria-label="Swipe again">↺</button>`)).join('') + '</div>', 'danger');
+      `<button class="pill again" data-again="${esc(t.uri)}" aria-label="Swipe again">↺</button>`)).join('') + '</div>'
+    + (hasLiked() ? `<label class="row likerow"><span id="likeInfo">Also remove from Liked Songs <span class="dim">(checking…)</span></span>
+        <input type="checkbox" id="optUnlike" ${settings.unlike !== false ? 'checked' : ''}></label>`
+      : `<p class="tiny warnc">Liked Songs isn't connected, so hearts stay as they are. Connect it from the home screen.</p>`), 'danger');
   const later = [];
   if (st.undecided) later.push(`${plural(st.undecided, 'song')} not reviewed yet`);
   if (st.skipped) later.push(`${st.skipped} skipped`);
@@ -763,6 +775,12 @@ function openReview() {
     else if (!kept && el.dataset.q) { S.queued[u] = el.dataset.q; }
     save(); refreshReviewButton();
   });
+  if ($('optUnlike')) {
+    $('optUnlike').onchange = e => { settings.unlike = e.target.checked; LS.set('settings', settings); };
+    const del = st.deletes.map(t => t.uri);
+    likedContains(del).then(set => { reviewLiked = set; if ($('likeInfo')) $('likeInfo').innerHTML = `Also remove from Liked Songs <span class="dim">(${set.size} of ${del.length} ${set.size === 1 ? 'is' : 'are'} liked)</span>`; })
+      .catch(() => { if ($('likeInfo')) $('likeInfo').innerHTML = 'Also remove from Liked Songs <span class="dim">(couldn\'t check; will check again when deleting)</span>'; });
+  }
   $('rvBody').querySelectorAll('[data-again]').forEach(b => b.onclick = () => { reopenSongs([b.dataset.again]); show('swipe'); toast('Back in the swipe stack'); });
   refreshReviewButton();
   show('review');
@@ -813,11 +831,35 @@ async function removeAllCopies(pid, uris) {
   return { gone: new Set(uris.filter(u => !src.has(u))), already };
 }
 
+// ---------- Liked Songs (library) ----------
+// Reading: GET /me/tracks. Checking / removing / adding hearts: /me/library endpoints, which take song links (URIs).
+const LIB_CHUNK = 40;
+async function likedContains(uris) {
+  const out = new Set();
+  for (const c of chunks(uris, LIB_CHUNK)) {
+    const r = await api('GET', '/me/library/contains?uris=' + encodeURIComponent(c.join(',')));
+    (r || []).forEach((v, i) => { if (v) out.add(c[i]); });
+  }
+  return out;
+}
+// Removes hearts, then checks. Returns the set that is confirmed no longer liked.
+async function unlikeVerified(uris) {
+  for (const c of chunks(uris, LIB_CHUNK)) await api('DELETE', '/me/library?uris=' + encodeURIComponent(c.join(',')));
+  await sleep(400);
+  const still = await likedContains(uris);
+  return new Set(uris.filter(u => !still.has(u)));
+}
+async function likeVerified(uris) {
+  for (const c of chunks(uris, LIB_CHUNK)) await api('PUT', '/me/library?uris=' + encodeURIComponent(c.join(',')), { uris: c });
+  await sleep(400);
+  return likedContains(uris);
+}
+
 // A list on this device of songs you deleted from Free Agents, so you can find them again.
 function logRemoved(tracks) {
   const log = LS.get('removed_log') || [];
   const at = new Date().toISOString();
-  tracks.forEach(t => log.push({ uri: t.uri, name: t.name, artist: t.artist, at }));
+  tracks.forEach(t => log.push({ uri: t.uri, name: t.name, artist: t.artist, at, ...(t.unliked ? { unliked: true } : {}) }));
   LS.set('removed_log', log.slice(-2000));
 }
 
@@ -924,12 +966,25 @@ async function applyDeletions() {
     const g = await removeAllCopies(S.pid, list.map(t => t.uri));
     const gone = list.filter(t => g.gone.has(t.uri));
     gone.forEach(t => { S.applied[t.uri] = true; setQueued(t.uri, null); });
-    logRemoved(gone.filter(t => !inKeeper.has(t.uri)));
-    save();
-    const bad = list.length - gone.length;
+    let bad = list.length - gone.length;
     if (gone.length) apOk(`${gone.length} taken out of Free Agents${g.already ? ` (${g.already} were already gone)` : ''}.`);
     if (bad) apBad(`${bad} still in Free Agents.`);
-    apFinish(bad, `Deleted ${plural(gone.length, 'song')}`, 'Listed in Settings › Recently deleted. Put back returns a song to Free Agents (not its old playlist or position).', applyDeletions);
+    // Hearts: only for songs that really left Free Agents and are in no keeper, rechecked right now
+    if (hasLiked() && settings.unlike !== false) {
+      const cand = gone.filter(t => !inKeeper.has(t.uri)).map(t => t.uri);
+      try {
+        const liked = cand.length ? await likedContains(cand) : new Set();
+        if (liked.size) {
+          const off = await unlikeVerified([...liked]);
+          gone.forEach(t => { if (off.has(t.uri)) t.unliked = true; });
+          bad += liked.size - off.size;
+          (off.size === liked.size ? apOk : apBad)(`Liked Songs: ${off.size} of ${liked.size} hearts removed.`);
+        }
+      } catch (e) { bad++; apBad(`Liked Songs: couldn't remove hearts (${e.message}). The songs are out of Free Agents.`); }
+    }
+    logRemoved(gone.filter(t => !inKeeper.has(t.uri)));
+    save();
+    apFinish(bad, `Deleted ${plural(gone.length, 'song')}`, "They won't play when you shuffle your playlists. Listed in Settings › Recently deleted; Put back returns a song to Free Agents (and Liked Songs if it was liked), not its old playlist or position.", applyDeletions);
   } catch (e) { save(); apBad(e.message); apFinish(1, '', '', applyDeletions); $('apTitle').textContent = 'Stopped'; }
 }
 
@@ -1034,7 +1089,10 @@ function openDeleted() {
       const all = LS.get('removed_log') || [], x = all[+b.dataset.i];
       const r = await addVerified(await getFreeAgentsId(), [x.uri]);
       if (!r.verified.has(x.uri)) throw new Error("couldn't confirm it");
-      x.restored = true; LS.set('removed_log', all); toast(`"${x.name}" is back in Free Agents`); openDeleted();
+      let hearted = false;
+      if (x.unliked && hasLiked()) { try { hearted = (await likeVerified([x.uri])).has(x.uri); } catch {} }
+      x.restored = true; LS.set('removed_log', all);
+      toast(`"${x.name}" is back in Free Agents${x.unliked ? (hearted ? ' and Liked Songs' : ". Couldn't re-like it; heart it in Spotify") : ''}`, 4500); openDeleted();
     } catch (e) { toast("Couldn't put it back: " + e.message, 4500); b.disabled = false; b.textContent = 'Put back'; }
   });
   $('sheet').classList.add('hidden');
@@ -1092,7 +1150,10 @@ $('btnApply').onclick = () => {
 };
 $('btnDeleteFinal').onclick = () => {
   const n = reviewState().deletes.length; if (!n) return;
-  const ok = confirm(`Permanently delete ${plural(n, 'song')} from Free Agents?\n\nThey won't be in any of your playlists. They stay on Spotify. Recently deleted can put them back into Free Agents, but not into their old playlists or positions.`);
+  const unlike = hasLiked() && settings.unlike !== false, nl = [...reviewLiked].filter(u => reviewState().deletes.some(t => t.uri === u)).length;
+  const ok = confirm(`Permanently delete ${plural(n, 'song')} from Free Agents?\n\nThey won't play when you shuffle any of your playlists.`
+    + (unlike ? `${nl ? ` ${nl} ${nl === 1 ? 'is' : 'are'} also removed from Liked Songs.` : ' Any that are liked are also removed from Liked Songs.'}` : ' Hearts in Liked Songs are left as they are.')
+    + `\n\nRecently deleted can put them back into Free Agents${unlike ? ' (and Liked Songs)' : ''}, but not into their old playlists or positions.`);
   pinViewport(); if (ok) applyDeletions();
 };
 $('btnApplyRetry').onclick = applyChanges;

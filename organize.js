@@ -41,9 +41,12 @@ function orgEntry(e) {
 
 // pid -> { entries:[orgEntry], uris:Set, keys:Map(matchKey -> Set(uri)), artists:Map(key -> count) }
 const orgIdx = new Map();
+const LIKED = { id: '__liked', name: 'Liked Songs', liked: true };
 async function orgIndex(pid, force) {
   if (!force && orgIdx.has(pid)) return orgIdx.get(pid);
-  const entries = (await readPlaylistItems(pid)).map(orgEntry);
+  const raw = pid === LIKED.id ? await pageAll('/me/tracks?limit=50&market=from_token').catch(e => { if (e.status === 400) return pageAll('/me/tracks?limit=50'); throw e; })
+                               : await readPlaylistItems(pid);
+  const entries = raw.map(orgEntry);
   const uris = new Set(), keys = new Map(), artists = new Map();
   for (const x of entries) {
     if (x.uri) uris.add(x.uri); if (x.alt) uris.add(x.alt);
@@ -364,12 +367,14 @@ async function orgMergeRead(force) {
   const fa = freeAgents();
   const list = orgPlaylists.slice();
   let i = 0;
+  if (hasLiked()) list.push(LIKED);
   for (const p of list) { $('mgList').innerHTML = `<p class="dim pad">Reading ${++i} of ${list.length}: ${esc(p.name)}…</p>`; await orgIndex(p.id, force); }
   M = { fa };
 }
 function orgMergePlan() {
   const fa = freeAgents();
   const kept = orgPlaylists.filter(isKept), sources = orgPlaylists.filter(p => !isKept(p) && !isInbox(p));
+  if (hasLiked() && orgIdx.has(LIKED.id) && !isKept(LIKED)) sources.push(LIKED);   // copy only: hearts are never removed by a merge
   const keptUris = new Set(); kept.forEach(p => orgIdx.get(p.id).uris.forEach(u => keptUris.add(u)));
   const faIx = fa ? orgIdx.get(fa.id) : null;
   const toFA = new Set(), per = [];
@@ -390,7 +395,7 @@ function orgMergePlan() {
 }
 function orgMergeRender() {
   const P = orgMergePlan();
-  const active = P.per.filter(c => c.toFA + c.filed + c.already + c.stays > 0);
+  const active = P.per.filter(c => !c.p.liked && c.toFA + c.filed + c.already + c.stays > 0);
   const row = (p, sub, btn) => `<div class="item mg"><div class="meta"><div class="t ellipsis">${esc(p.name)}</div><div class="s">${sub}</div></div>
       <button class="pill" data-toggle="${esc(p.id)}">${btn}</button></div>`;
   const confirmed = !!LS.get('kept_confirmed');
@@ -407,15 +412,19 @@ function orgMergeRender() {
       <div class="tiny dim">${P.filed} already in a kept playlist: they just leave the old playlists.${P.already ? ` ${P.already} already in Free Agents.` : ''}${P.faOut.length ? ` ${plural(P.faOut.length, 'song')} in Free Agents ${P.faOut.length === 1 ? 'is' : 'are'} already in a kept playlist and will leave Free Agents.` : ''}${P.stays ? ` ${P.stays} local file${P.stays === 1 ? '' : 's'}/episode${P.stays === 1 ? '' : 's'} can't be copied and will stay where ${P.stays === 1 ? 'it is' : 'they are'}.` : ''}</div>
       <div class="tiny dim">Then ${plural(active.length, 'playlist')} below will be empty. Delete them in Spotify when you're ready.</div></div>`
     + `<h3 class="sec">Merge into Free Agents (${P.sources.length})</h3>`
-    + (P.per.map(c => row(c.p, c.toFA + c.filed + c.already + c.stays === 0 ? 'Empty' : `${c.toFA} to Free Agents · ${c.filed + c.already} already filed${c.stays ? ` · ${c.stays} stay` : ''}`, 'Keep instead')).join('') || '<p class="dim tiny">Nothing to merge.</p>')
+    + (P.per.map(c => c.p.liked
+        ? row(c.p, `${c.toFA} to Free Agents · copies only, hearts stay`, 'Skip')
+        : row(c.p, c.toFA + c.filed + c.already + c.stays === 0 ? 'Empty' : `${c.toFA} to Free Agents · ${c.filed + c.already} already filed${c.stays ? ` · ${c.stays} stay` : ''}`, 'Keep instead')).join('') || '<p class="dim tiny">Nothing to merge.</p>')
+    + (hasLiked() ? (isKept(LIKED) ? row(LIKED, 'Skipped: liked songs are not copied', 'Include') : '')
+                  : '<p class="tiny warnc">Liked Songs isn\'t connected, so liked songs that are in no playlist aren\'t included. Connect it from the home screen.</p>')
     + `<h3 class="sec">Kept, not touched (${P.kept.length})</h3>`
     + P.kept.map(p => row(p, plural(orgIdx.get(p.id).entries.length, 'song'), 'Merge instead')).join('');
   if ($('btnMergeBackup')) wireBackupButton($('btnMergeBackup'));
   $('mgList').querySelectorAll('[data-toggle]').forEach(b => b.onclick = () => {
-    const p = orgPlaylists.find(x => x.id === b.dataset.toggle); const o = LS.get('kept_override') || {};
+    const p = b.dataset.toggle === LIKED.id ? LIKED : orgPlaylists.find(x => x.id === b.dataset.toggle); const o = LS.get('kept_override') || {};
     o[p.id] = !isKept(p); LS.set('kept_override', o); orgMergeRender();
   });
-  const work = P.toFA.length + P.faOut.length + P.per.reduce((a, c) => a + c.filed + c.already, 0);
+  const work = P.toFA.length + P.faOut.length + P.per.reduce((a, c) => a + (c.p.liked ? 0 : c.filed + c.already), 0);
   if (!P.kept.length) { $('btnMergeGo').disabled = true; $('btnMergeGo').textContent = 'Pick at least one keeper'; return; }
   if (!confirmed) { $('btnMergeGo').disabled = false; $('btnMergeGo').textContent = `Confirm ${plural(P.kept.length, 'keeper')}`; return; }
   $('btnMergeGo').disabled = !work;
@@ -433,7 +442,7 @@ function orgMergeConfirm() {
     LS.set('kept_confirmed', true); orgMergeRender(); $('mgList').scrollTop = 0;
     toast('Keepers saved. Check the plan, then tap Merge.'); return;
   }
-  const names = P.per.filter(c => c.toFA + c.filed + c.already).map(c => c.p.name);
+  const names = P.per.filter(c => !c.p.liked && c.toFA + c.filed + c.already).map(c => c.p.name);
   const ok = confirm(`Copy ${plural(P.toFA.length, 'song')} into Free Agents, check them, then empty these playlists:\n\n${names.join(', ')}\n\n`
     + `Songs already in your kept playlists aren't copied, just taken out.${P.faOut.length ? ` ${plural(P.faOut.length, 'song')} also leave Free Agents.` : ''} No playlist is deleted.`);
   pinViewport();
@@ -451,6 +460,7 @@ async function orgMergeRun() {
     apLog('Reading your playlists fresh…');
     await orgLoadPlaylists();
     for (const p of orgPlaylists) await orgIndex(p.id, true);
+    if (hasLiked()) await orgIndex(LIKED.id, true);
     const P = orgMergePlan();
     const faId = P.fa ? P.fa.id : await getFreeAgentsId();
     // 1. Copy into Free Agents, verified
@@ -466,6 +476,7 @@ async function orgMergeRun() {
     for (const p of P.kept) (await loadContents(p.id, true)).forEach(u => keptNow.add(u));
     // 3. Empty each merged playlist, but only songs verified in Free Agents or a kept playlist
     for (const c of P.per) {
+      if (c.p.liked) { apLog(`Liked Songs: copied into Free Agents; no hearts removed.`); continue; }
       const uris = [...new Set(orgIdx.get(c.p.id).entries.filter(x => x.uri && x.kind !== 'local' && x.kind !== 'episode').map(x => x.uri))];
       const safe = uris.filter(u => faNow.has(u) || keptNow.has(u));
       const unsafe = uris.length - safe.length;
