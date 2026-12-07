@@ -83,7 +83,7 @@ def on_dialog(d):
 
 with sync_playwright() as pw:
     b = pw.chromium.launch()
-    ctx = b.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True)
+    ctx = b.new_context(service_workers='block', bypass_csp=True, viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True)
     ctx.route('https://itsmegazord.github.io/**', serve)
     ctx.route('https://api.spotify.com/**', handle)
     ctx.route('https://accounts.spotify.com/**', lambda r: r.abort())

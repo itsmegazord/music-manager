@@ -50,7 +50,7 @@ def check(cond, msg):
 PW = sync_playwright().start()
 def fresh():
     b = PW.chromium.launch()
-    ctx = b.new_context(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+    ctx = b.new_context(service_workers='block', bypass_csp=True, viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
     ctx.route('https://itsmegazord.github.io/**', serve)
     ctx.route('https://api.spotify.com/**', handle)
     ctx.route('https://accounts.spotify.com/**', lambda r: r.abort())

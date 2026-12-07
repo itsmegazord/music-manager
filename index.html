@@ -7,20 +7,24 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Music Manager">
-<meta name="theme-color" content="#0e0e10">
+<meta name="theme-color" content="#090B19">
+<meta name="color-scheme" content="dark">
+<!-- Only Spotify's own player and preview scripts may run besides this app's files. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://sdk.scdn.co https://open.spotify.com https://*.spotifycdn.com https://*.scdn.co; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src https: blob:; connect-src 'self' https: wss:; frame-src https://*.spotify.com https://*.scdn.co https://*.spotifycdn.com; object-src 'none'; base-uri 'self'; form-action 'none'">
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-192.png">
 <title>Music Manager</title>
-<link rel="stylesheet" href="style.css?v=23">
+<link rel="stylesheet" href="style.css?v=30">
 </head>
 <body>
 <div id="bgArt" aria-hidden="true"></div>
+<div id="skyline" aria-hidden="true"></div>
 
 <!-- LOGIN -->
 <section id="v-login" class="view">
   <div class="center">
-    <div class="logo">♪</div>
+    <div class="logo brand" aria-hidden="true"></div>
     <h1>Music Manager</h1>
     <p class="dim">Turn a mountain of playlists into a few minutes of swiping. Keep what you love, file it where it fits.</p>
     <input id="clientId" placeholder="Spotify Client ID" autocomplete="off" autocapitalize="off" spellcheck="false">
@@ -45,6 +49,28 @@
   <div id="plList" class="list"></div>
 </section>
 
+<!-- LIBRARY: every song the app has seen, searchable offline -->
+<section id="v-library" class="view">
+  <header class="bar">
+    <button id="btnLibHome" class="icon" aria-label="Home">‹</button>
+    <div class="bar-title"><div>Library</div><div id="libCount" class="tiny dim"></div></div>
+    <label class="sortsel"><span class="sr">Sort</span><select id="libSort" aria-label="Sort songs"><option value="title">Title</option><option value="artist">Artist</option><option value="recent">Recently heard</option></select></label>
+  </header>
+  <div class="searchwrap"><input id="libSearch" type="search" placeholder="Search songs or artists" aria-label="Search songs or artists" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></div>
+  <div id="libFilters" class="chips"></div>
+  <div id="libList" class="list"></div>
+</section>
+
+<!-- ACTIVITY: pending, finished, interrupted, usage -->
+<section id="v-activity" class="view">
+  <header class="bar">
+    <button id="btnActHome" class="icon" aria-label="Home">‹</button>
+    <div class="bar-title"><div>Activity</div><div class="tiny dim">What changed in Spotify, what's still on this phone</div></div>
+    <span style="width:44px"></span>
+  </header>
+  <div id="actBody" class="list"></div>
+</section>
+
 <!-- SWIPE -->
 <section id="v-swipe" class="view">
   <header class="bar">
@@ -66,9 +92,11 @@
   </div>
 
   <div class="player">
-    <button id="btnBack15" class="icon sm" aria-label="Back 15 seconds">−15</button>
-    <button id="btnPlay" class="play" aria-label="Play">▶</button>
-    <button id="btnFwd15" class="icon sm" aria-label="Forward 15 seconds">+15</button>
+    <button id="btnSound" class="pill sound" data-mode="full" aria-label="Sound mode">Full songs</button>
+    <button id="btnBack15" class="icon sm seek" aria-label="Back 15 seconds">−15</button>
+    <button id="btnPlay" class="play" aria-label="Play or pause">▶</button>
+    <button id="btnFwd15" class="icon sm seek" aria-label="Forward 15 seconds">+15</button>
+    <a id="lnkSpotify" class="pill spot hidden" href="#" target="_blank" rel="noopener" aria-label="Open this song in Spotify">Spotify ↗</a>
   </div>
   <div id="ptime" class="tiny dim center-text">Tap ▶ to listen</div>
   <div id="previewBox" class="previewbox hidden"></div>
@@ -167,6 +195,8 @@
 <div id="sheet" class="sheet hidden">
   <div class="sheet-body">
     <h3>Settings</h3>
+    <label class="row"><span>Sound while swiping</span>
+      <select id="optSound"><option value="full">Full songs (Premium)</option><option value="preview">30-second previews</option><option value="silent">Silent sorting</option></select></label>
     <label class="row"><span>Auto-play next song</span><input type="checkbox" id="optAuto"></label>
     <label class="row"><span>Start songs at</span>
       <select id="optStart"><option value="0">Beginning</option><option value="0.33">One third in</option><option value="0.5">Halfway</option></select></label>
@@ -196,8 +226,9 @@
 <!-- GOAL REACHED -->
 <div id="goalSheet" class="sheet hidden">
   <div class="sheet-body center-text">
-    <div class="confetti">🎉</div>
+    <div class="confetti" aria-hidden="true"><span></span><span></span><span></span></div>
     <h3 id="goalTitle">Nice work</h3>
+    <div id="goalStats" class="goalstats"></div>
     <p id="goalMsg" class="dim"></p>
     <button id="btnGoalReview" class="primary">Review and apply</button>
     <button id="btnGoalMore">Keep going</button>
@@ -224,9 +255,18 @@
 
 <div id="updateBar" class="updatebar hidden"><span>A new version is ready.</span><button id="btnUpdate">Reload</button></div>
 
-<div id="toast" class="toast hidden"></div>
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-<script src="app.js?v=23"></script>
-<script src="organize.js?v=23"></script>
+<nav id="tabbar" class="tabbar" aria-label="Main">
+  <button data-tab="home"><span class="ti ti-home" aria-hidden="true"></span><span>Home</span></button>
+  <button data-tab="review"><span class="ti ti-review" aria-hidden="true"></span><span>Review</span></button>
+  <button data-tab="library"><span class="ti ti-lib" aria-hidden="true"></span><span>Library</span></button>
+  <button data-tab="activity"><span class="ti ti-act" aria-hidden="true"></span><span>Activity</span></button>
+</nav>
+
+<script src="app.js?v=30"></script>
+<script src="organize.js?v=30"></script>
+<script src="hub.js?v=30"></script>
+<script src="sw-register.js?v=30"></script>
 </body>
 </html>

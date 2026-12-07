@@ -9,7 +9,7 @@ const SCOPES = [
   'user-library-read', 'user-library-modify'   // Liked Songs (added in 1.1; needs one new login)
 ].join(' ');
 const API = 'https://api.spotify.com/v1';
-const APP_VERSION = '1.1.2';   // keep in sync with version.json
+const APP_VERSION = '1.2.0';   // keep in sync with version.json
 const HOLDING_NAME = 'Music Manager Holding';   // retired: its songs get merged into Free Agents
 const FREE_AGENTS_NAME = 'Free Agents';
 // Playlists that stay. Everything else gets merged into Free Agents. Can be changed per playlist on the merge screen.
@@ -37,7 +37,12 @@ const hasLiked = () => { const sc = (LS.get('token') || {}).scope || ''; return 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtTime = ms => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
-const settings = Object.assign({ autoplay: true, start: 0.33, goal: 20 }, LS.get('settings') || {});
+const settings = Object.assign({ autoplay: true, start: 0.33, goal: 20, sound: 'full' }, LS.get('settings') || {});
+// Sound modes: 'full' = whole songs through the Spotify player (Premium), 'preview' = Spotify's embedded 30-second
+// previews (no Web API calls), 'silent' = no audio and no player at all, for songs you already know.
+const SOUND_MODES = ['full', 'preview', 'silent'];
+const SOUND_LABEL = { full: 'Full songs', preview: '30s previews', silent: 'Silent' };
+if (!SOUND_MODES.includes(settings.sound)) settings.sound = 'full';
 
 // ---------- look: colorful accents + blurred album art behind the app ----------
 const PALETTE = ['#ff5f6d', '#ffb347', '#1ed760', '#4facfe', '#c471f5', '#f857a6', '#43e97b', '#fa709a', '#30cfd0', '#f6d365'];
@@ -222,11 +227,12 @@ function api(method, path, body, attempt = 0) {
   }
   // Any change to a playlist (even one whose answer was lost) makes everything remembered about it stale.
   const m = method !== 'GET' && String(path).match(/\/playlists\/([^/?]+)\/items/);
+  if (method !== 'GET' && !String(path).includes('/me/player')) ownedAt = 0;
   if (m) invalidatePlaylist(m[1]);
   return apiSend(method, path, body, attempt).finally(() => { if (m) invalidatePlaylist(m[1]); });
 }
 function invalidatePlaylist(pid) {
-  snapsAt = 0;
+  snapsAt = 0; ownedAt = 0;
   const c = LS.get('contents_cache'); if (c && c[pid]) { delete c[pid]; LS.set('contents_cache', c); }
 }
 async function apiSend(method, path, body, attempt) {
@@ -326,8 +332,17 @@ async function readPlaylistItems(pid) {
 // delQueue[uri] = rejected in a keeper, copy verified in Free Agents, waiting for your final delete review.
 const tstate = () => LS.get('tstate') || {};
 function markPlaced(uri, pid) { const t = tstate(); (t[uri] = t[uri] || {}).placed = Object.assign(t[uri].placed || {}, { [pid]: Date.now() }); LS.set('tstate', t); }
+// Listening history across every playlist: you heard (and judged) this song once. It never decides a song's place
+// in another playlist by itself; it's shown on the card so you can decide without listening again.
+function markHeard(uri, d, pid) {
+  const t = tstate(); const x = (t[uri] = t[uri] || {});
+  x.h = { at: Date.now(), d, pid, ...(me && me.id ? { u: me.id } : {}) }; LS.set('tstate', t);
+}
+const heardInfo = uri => { const h = (tstate()[uri] || {}).h; return h && (!h.u || !me || !me.id || h.u === me.id) ? h : null; };
 const delQueue = () => LS.get('del_queue') || {};
-function setQueued(uri, info) { const q = delQueue(); if (info) q[uri] = info; else delete q[uri]; LS.set('del_queue', q); }
+function setQueued(uri, info) { const q = delQueue(); if (info) q[uri] = Object.assign(info, me && me.id && !info.user ? { user: me.id } : {}); else delete q[uri]; LS.set('del_queue', q); }
+// Entries saved by another Spotify account on this phone are left alone.
+const mineQ = x => !x || !x.user || !me || !me.id || x.user === me.id;
 async function playlistUriCounts(pid) {
   const counts = new Map(), meta = LS.get('track_meta') || {};
   let metaChanged = false;
@@ -397,12 +412,15 @@ async function loadAllContents() {
     }
   } finally { contentsLoading = false; }
 }
+let ownedAt = 0;   // when the playlist list last came from Spotify during this visit
 async function loadPicker() {
   show('picker');
-  $('plList').innerHTML = '<p class="dim pad">Loading…</p>';
+  if (!$('plList').querySelector('.pcard')) $('plList').innerHTML = '<div class="skeleton"></div><div class="skeleton short"></div><div class="skeleton"></div>';
   try {
     let notice = '';
     try {
+      // Coming back to Home within two minutes reuses the list instead of asking Spotify again.
+      if (ownedFresh && owned.length && Date.now() - ownedAt < 120000) throw Object.assign(new Error('recent'), { recent: true });
       me = me || (LS.get('me') && LS.get('me').id ? LS.get('me') : null) || await api('GET', '/me');
       const all = await pageAll('/me/playlists?limit=50');
       const rank = p => isInboxName(p.name) ? 0 : isKept(p) ? 1 : 2;
@@ -410,14 +428,16 @@ async function loadPicker() {
         .sort((a, b) => rank(a) - rank(b))
         .map(p => ({ id: p.id, name: p.name, snap: p.snapshot_id || null, owner: { id: p.owner.id },
           images: (p.images || []).slice(0, 1).map(i => ({ url: i.url })), items: { total: (p.items || p.tracks || {}).total } }));
-      ownedFresh = true;
-      LS.set('owned', owned); LS.set('me', { id: me.id, display_name: me.display_name });
+      ownedFresh = true; ownedAt = Date.now(); snapsAt = Date.now();
+      LS.set('owned', owned); LS.set('me', { id: me.id, display_name: me.display_name }); LS.set('synced_at', Date.now());
     } catch (e) {
       // Paused or offline: show the playlists saved on this phone so swiping can continue.
-      const cached = LS.get('owned');
-      if (!(e.rateLimited || e.message.startsWith('Network')) || !cached || !cached.length) throw e;
-      owned = cached; ownedFresh = false; me = me || LS.get('me') || {};
-      notice = `<div class="sumcard"><div class="tiny">${esc(e.message)} You can still swipe saved playlists. Sound and applying changes come back when the pause ends.</div></div>`;
+      if (!e.recent) {
+        const cached = LS.get('owned');
+        if (!(e.rateLimited || e.offline || e.message.startsWith('Network')) || !cached || !cached.length) throw e;
+        owned = cached; ownedFresh = false; me = me || LS.get('me') || {};
+        notice = `<div class="sumcard notice" role="status"><div class="tiny">${esc(e.message)} You can still swipe saved playlists. ${e.rateLimited ? 'Full songs and applying changes come back when the pause ends.' : 'Applying changes comes back when you\'re online.'}</div></div>`;
+      }
     }
     const first = (me.display_name || '').trim().split(/\s+/)[0];
     const hr = new Date().getHours();
@@ -443,7 +463,7 @@ async function loadPicker() {
         ${pct ? `<div class="pbar"><div style="width:${pct}%"></div></div>` : ''}</div>${tag}</div>`;
     };
     const fa = owned.filter(p => isInboxName(p.name)), kept = owned.filter(isKept), rest = owned.filter(p => !isInboxName(p.name) && !isKept(p));
-    $('plList').innerHTML = notice + (hasLiked() || notice ? '' : `<div class="sumcard connect"><div><b>Connect Liked Songs</b></div>
+    $('plList').innerHTML = notice + dashHTML() + (hasLiked() || notice ? '' : `<div class="sumcard connect"><div><b>Connect Liked Songs</b></div>
         <div class="tiny">So liked songs that aren't in a playlist get sorted too, and deleted songs lose their heart. Needs one quick login.</div>
         <button id="btnConnectLiked" class="primary">Connect (log in again)</button></div>`)
       + fa.map(p => card(p, true)).join('')
@@ -451,6 +471,7 @@ async function loadPicker() {
       + (rest.length ? `<h3 class="sec">${kept.length ? 'Everything else' : 'Your playlists'}</h3><div class="pgrid">${rest.map(p => card(p)).join('')}</div>` : '');
     $('plList').querySelectorAll('.pcard').forEach(el => el.onclick = () => openSession(el.dataset.id, el.dataset.name));
     if ($('btnConnectLiked')) $('btnConnectLiked').onclick = login;   // your progress stays on this phone
+    wireDash();
   } catch (e) { $('plList').innerHTML = `<p class="dim pad">Couldn't load playlists: ${esc(e.message)}</p>`; }
 }
 
@@ -512,10 +533,10 @@ function reconcile(sess, built) {
 function applyMemory(sess) {
   const fa = isInboxName(sess.name), q = delQueue(), ts = tstate();
   for (const t of sess.tracks) {
-    if (fa && q[t.uri] && !sess.decisions[t.uri]) { sess.decisions[t.uri] = 'remove'; sess.queued[t.uri] = q[t.uri].from; }
+    if (fa && q[t.uri] && mineQ(q[t.uri]) && !sess.decisions[t.uri]) { sess.decisions[t.uri] = 'remove'; sess.queued[t.uri] = q[t.uri].from; }
     if (!fa && ts[t.uri]?.placed?.[sess.pid] && !sess.decisions[t.uri]) { sess.decisions[t.uri] = 'keep'; sess.auto[t.uri] = true; }
   }
-  if (fa) { const live = new Set(sess.tracks.map(t => t.uri)); for (const u of Object.keys(q)) if (!live.has(u)) setQueued(u, null); }
+  if (fa) { const live = new Set(sess.tracks.map(t => t.uri)); for (const u of Object.keys(q)) if (!live.has(u) && mineQ(q[u])) setQueued(u, null); }
 }
 const nextUndecided = from => { let i = Math.max(0, from); while (i < S.tracks.length && S.decisions[S.tracks[i].uri]) i++; return i; };
 
@@ -553,11 +574,40 @@ async function openSession(pid, name) {
   S.index = nextUndecided(0);
   save();
   if (!owned.length) owned = LS.get('owned') || [];
-  sessionCount = 0; goalPending = false;
+  sessionCount = 0; goalPending = false; sessStats = { keep: 0, remove: 0, skip: 0 };
+  LS.set('last_session', { pid, name: S.name, at: Date.now() });
+  rememberMeta(S.tracks);
   renderCards();
   if (note) toast(note, 4500);
   loadAllContents();
-  initPlayer().catch(e => { $('ptime').textContent = "Playback isn't available: " + e.message; });
+  startSound();
+}
+// The Spotify player is only loaded in Full mode; Preview and Silent never touch it.
+function startSound() {
+  updateSoundUI();
+  if (settings.sound === 'full') initPlayer().catch(e => { $('ptime').textContent = "Playback isn't available: " + e.message; });
+}
+function updateSoundUI() {
+  const m = settings.sound, silent = m === 'silent';
+  if ($('btnSound')) { $('btnSound').textContent = SOUND_LABEL[m]; $('btnSound').dataset.mode = m; $('btnSound').setAttribute('aria-label', 'Sound: ' + SOUND_LABEL[m] + '. Tap to change.'); }
+  document.body.classList.toggle('silent', silent);
+  const t = S && S.tracks[S.index];
+  if ($('lnkSpotify')) { $('lnkSpotify').classList.toggle('hidden', !(t && t.id)); if (t && t.id) $('lnkSpotify').href = 'https://open.spotify.com/track/' + encodeURIComponent(t.id); }
+  if (silent) { $('ptime').textContent = 'Silent sorting: no audio, nothing sent to Spotify while you swipe.'; $('previewBox').classList.add('hidden'); }
+}
+function cycleSound() {
+  const next = SOUND_MODES[(SOUND_MODES.indexOf(settings.sound) + 1) % SOUND_MODES.length];
+  setSound(next);
+}
+function setSound(m) {
+  if (!SOUND_MODES.includes(m) || m === settings.sound) return;
+  pause(); listening = false; setPlayIcon(false);
+  if (previewMode && m !== 'preview') { previewMode = false; $('previewBox').classList.add('hidden'); }
+  settings.sound = m; LS.set('settings', settings);
+  if ($('optSound')) $('optSound').value = m;
+  if (m !== 'silent') $('ptime').textContent = m === 'preview' ? '30-second previews from Spotify. Tap ▶ to listen.' : 'Tap ▶ to listen';
+  if (S && $('v-swipe').classList.contains('active')) startSound(); else updateSoundUI();
+  toast(m === 'silent' ? 'Silent sorting: swipe songs you already know.' : m === 'preview' ? '30-second previews: no Spotify usage.' : 'Full songs through Spotify (Premium).');
 }
 
 // ---------- needs a look ----------
@@ -636,6 +686,8 @@ function cardHTML(t, cls) {
   const dup = (t.copies > 1 ? `<span class="warn">In playlist ${t.copies}×</span>` : '')
     + (t.unavailable ? `<span class="warn">Unavailable in your country</span>` : '')
     + (t.maybeDup ? `<span class="warn">Possible duplicate</span>` : '');
+  const h = heardInfo(t.uri), heard = h && h.pid !== S.pid
+    ? `<span class="heard">Heard before · ${h.d === 'keep' ? 'kept' : 'rejected'} in ${esc(plName(h.pid))}</span>` : '';
   return `<div class="card ${cls}" data-uri="${esc(t.uri)}">
     <div class="art" style="background-image:url('${esc(t.artBig || t.art)}')">
       <div class="stamp keep">KEEP</div><div class="stamp remove">${faSession() ? 'DELETE' : 'REMOVE'}</div><div class="stamp skip">SKIP</div>
@@ -643,7 +695,7 @@ function cardHTML(t, cls) {
     <div class="info">
       <div class="title">${esc(t.name)}</div>
       <div class="artist ellipsis">${esc(t.artist)}${t.album ? ' · ' + esc(t.album) : ''}</div>
-      <div class="facts">${facts.map(f => `<span>${f}</span>`).join('')}${dup}</div>
+      <div class="facts">${heard}${facts.map(f => `<span>${f}</span>`).join('')}${dup}</div>
     </div></div>`;
 }
 
@@ -679,12 +731,14 @@ function renderCards() {
   sel = new Set((S.adds[cur.uri] || []).filter(pid => !S.addsApplied[cur.uri + '|' + pid])); // restores picks after undo
   $('chips').scrollLeft = 0;
   renderChips();
+  updateSoundUI();
+  if (settings.sound === 'silent') return;
   if (usePreview()) {
-    if (previewMode || userStartedPlayback) playPreview(cur, settings.autoplay && userStartedPlayback);
+    if (previewMode || listening) playPreview(cur, settings.autoplay && listening);
     else setPlayIcon(false);
   } else {
     if (previewMode) exitPreview();
-    if (playerReady && settings.autoplay && userStartedPlayback) playCurrent();
+    if (playerReady && settings.autoplay && listening) playCurrent();
     else setPlayIcon(false);
   }
 }
@@ -699,6 +753,8 @@ function decide(kind) {
     sel.forEach(pid => usage[pid] = (usage[pid] || 0) + 1);
     LS.set('chip_usage', usage);
   } else if (!Object.keys(S.addsApplied).some(k => k.startsWith(t.uri + '|'))) delete S.adds[t.uri];
+  if (kind !== 'skip') markHeard(t.uri, kind, S.pid);
+  sessStats[kind]++;
   S.history.push(t.uri);
   if (S.history.length > 200) S.history.shift();
   S.index = nextUndecided(S.index + 1);
@@ -710,11 +766,14 @@ function decide(kind) {
 }
 // ---------- session goal ("do 20 songs") ----------
 let sessionCount = 0, goalPending = false;
+let sessStats = { keep: 0, remove: 0, skip: 0 };
 function maybeCelebrate() {
   if (!goalPending) return; goalPending = false;
   const st = statsSummary();
   $('goalTitle').textContent = `${sessionCount} songs sorted`;
   $('goalMsg').textContent = `${st.streak > 1 ? `🔥 ${st.streak}-day streak. ` : ''}Take a break and apply what you've got, or keep going.`;
+  $('goalStats').innerHTML = [['Kept', sessStats.keep, 'keep'], [faSession() ? 'To delete' : 'To remove', sessStats.remove, 'remove'], ['Skipped', sessStats.skip, 'skip'], ['Today', st.today, 'today']]
+    .map(([l, n, c]) => `<div class="gs ${c}"><b>${n}</b><span>${l}</span></div>`).join('');
   pause();
   $('goalSheet').classList.remove('hidden');
 }
@@ -740,6 +799,7 @@ function undo() {
   if (Object.keys(S.addsApplied).some(k => k.startsWith(uri + '|'))) toast('Additions already applied for that song stay in place.');
   // keep S.adds[uri] so the chips re-light; decide() overwrites it
   if (S.decisions[uri] && S.decisions[uri] !== 'skip') { bumpStats(-1); sessionCount = Math.max(0, sessionCount - 1); }
+  if (S.decisions[uri] && sessStats[S.decisions[uri]] > 0) sessStats[S.decisions[uri]]--;
   delete S.decisions[uri];
   const i = S.tracks.findIndex(t => t.uri === uri);
   if (i >= 0) S.index = i;
@@ -807,6 +867,7 @@ function attachSwipe(card) {
 //  - If another app (e.g. Spotify) takes over playback, our device goes inactive; we then
 //    re-send the track to our own device instead of calling resume on a dead session.
 let player = null, deviceId = null, playerReady = false, userStartedPlayback = false, playing = false, lastState = null, sdkLoading = null;
+let listening = false;   // you pressed play and haven't paused: the next card keeps playing (if Auto-play is on)
 let readyWaiters = [];
 function setPlayIcon(p) { playing = p; $('btnPlay').textContent = p ? '❚❚' : '▶'; }
 function waitReady(ms = 10000) {
@@ -912,10 +973,12 @@ async function playCurrent(retry = true) {
   }
 }
 function onPlayTap() {
+  if (settings.sound === 'silent') { cycleSound(); return; }
   if (usePreview() || previewMode) {
     const cur = S && S.tracks[S.index]; if (!cur) return;
     userStartedPlayback = true;
     if (usePreview()) {
+      listening = !(playing && embedUri === cur.uri);
       if (embedCtl && embedUri === cur.uri) embedCtl.togglePlay(); else playPreview(cur, true);
       return;
     }
@@ -930,9 +993,9 @@ function onPlayTap() {
       if (playing) {
         const st = await player.getCurrentState().catch(() => null);
         if (st && st.track_window?.current_track?.uri === curUri) pausedAt = { uri: curUri, pos: st.position };
-        await player.pause(); setPlayIcon(false); return;
+        listening = false; await player.pause(); setPlayIcon(false); return;
       }
-      userStartedPlayback = true;
+      userStartedPlayback = true; listening = true;
       const s = playerReady ? await player.getCurrentState().catch(() => null) : null; // null = our device isn't the active one
       if (s && s.track_window?.current_track?.uri === curUri) {
         await player.resume();
@@ -955,7 +1018,7 @@ function pause() { if (player && playing) player.pause().catch(() => {}); if (em
 // Spotify's embedded player doesn't use the app's Web API budget. On iPhone it plays 30-second previews.
 // It's shown in place of the player while a pause is on, and its own green button works if ours can't start it.
 let embedCtl = null, embedLoading = null, embedUri = null, embedPos = 0, previewMode = false;
-const usePreview = () => coolUntil() > Date.now();
+const usePreview = () => settings.sound === 'preview' || coolUntil() > Date.now();
 function loadEmbed(uri) {
   if (embedLoading) return embedLoading;
   embedLoading = new Promise((resolve, reject) => {
@@ -981,7 +1044,8 @@ async function playPreview(t, autoplay) {
     previewMode = true;
     if (player && playing) player.pause().catch(() => {});
     $('previewBox').classList.remove('hidden');
-    $('ptime').textContent = '30-second previews while Spotify pauses the app. If it doesn\'t start, tap the green button.';
+    $('ptime').textContent = settings.sound === 'preview' ? '30-second previews from Spotify. If one doesn\'t start, tap its green button.'
+      : '30-second previews while Spotify pauses the app. If it doesn\'t start, tap the green button.';
   }
   try {
     const ctl = await loadEmbed(t.uri);
@@ -994,9 +1058,11 @@ function exitPreview() {
   if (embedCtl) try { embedCtl.pause(); } catch {}
   $('previewBox').classList.add('hidden');
   setPlayIcon(false); $('ptime').textContent = 'Full songs are back. Tap ▶ to listen';
+  if (!player && settings.sound === 'full') initPlayer().catch(() => {});
 }
 
 setInterval(async () => {
+  if (document.hidden) return;   // nothing to show; saves battery
   if (previewMode) { if (!usePreview() && $('v-swipe').classList.contains('active')) exitPreview(); return; }
   if (!player || !playerReady || !$('v-swipe').classList.contains('active')) return;
   const s = await player.getCurrentState().catch(() => null);
@@ -1449,11 +1515,13 @@ $('btnExport').onclick = exportPlaylists;
 $('btnExportCopy').onclick = copyExport;
 $('btnExportClose').onclick = () => $('exportSheet').classList.add('hidden');
 $('btnLogin').onclick = login;
-$('btnSettings').onclick = () => { $('appVersion').textContent = 'Music Manager ' + APP_VERSION; $('optAuto').checked = settings.autoplay; $('optStart').value = String(settings.start); $('optGoal').value = String(settings.goal);
+$('btnSettings').onclick = () => { $('appVersion').textContent = 'Music Manager ' + APP_VERSION; $('optAuto').checked = settings.autoplay; $('optSound').value = settings.sound; $('optStart').value = String(settings.start); $('optGoal').value = String(settings.goal);
   const nDel = (LS.get('removed_log') || []).filter(x => !x.restored).length; $('btnDeleted').textContent = nDel ? `Recently deleted (${nDel})` : 'Recently deleted'; $('sheet').classList.remove('hidden'); };
 $('btnCloseSheet').onclick = () => $('sheet').classList.add('hidden');
 $('sheet').onclick = e => { if (e.target.id === 'sheet') $('sheet').classList.add('hidden'); };
 $('optAuto').onchange = e => { settings.autoplay = e.target.checked; LS.set('settings', settings); };
+$('optSound').onchange = e => setSound(e.target.value);
+$('btnSound').onclick = cycleSound;
 $('optStart').onchange = e => { settings.start = Number(e.target.value); LS.set('settings', settings); };
 $('btnLogout').onclick = () => { if (!confirm('Log out on this device? Your swipe progress is kept.')) return; LS.del('token'); LS.del('me'); me = null; $('sheet').classList.add('hidden'); show('login'); };
 $('btnBack').onclick = () => { pause(); S = null; loadPicker(); };
@@ -1485,7 +1553,7 @@ $('btnPlay').onclick = onPlayTap;
 $('btnBack15').onclick = () => seekBy(-15000);
 $('btnFwd15').onclick = () => seekBy(15000);
 
-(async () => {
+window.addEventListener('DOMContentLoaded', async () => {
   // Invite links look like .../music-manager/#cid=<Client ID>. The part after # never leaves the phone.
   const hp = new URLSearchParams(location.hash.slice(1));
   if (hp.get('cid')) { LS.set('client_id', hp.get('cid').trim()); history.replaceState(null, '', REDIRECT_URI); }
@@ -1495,4 +1563,4 @@ $('btnFwd15').onclick = () => seekBy(15000);
   if (new URLSearchParams(location.search).has('u')) history.replaceState(null, '', REDIRECT_URI);
   checkForUpdate();
   if (LS.get('token')) loadPicker(); else show('login');
-})();
+});
