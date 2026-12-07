@@ -77,7 +77,7 @@ def check(cond, msg):
 
 with sync_playwright() as pw:
     b = pw.chromium.launch()
-    ctx = b.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True)
+    ctx = b.new_context(service_workers='block', bypass_csp=True, viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True)
     ctx.route('https://itsmegazord.github.io/**', serve)
     ctx.route('https://api.spotify.com/**', handle)
     ctx.route('https://accounts.spotify.com/**', lambda r: r.abort())
@@ -221,7 +221,7 @@ with sync_playwright() as pw:
     check(link == BASE + '#cid=cid', f'invite link carries the app ID in the # part ({link})')
     check(not errs, f'no JS errors ({errs})')
     # ---- Friend opens invite link on a fresh phone: no ID to paste, keepers not pre-confirmed
-    ctx2 = b.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True)
+    ctx2 = b.new_context(service_workers='block', bypass_csp=True, viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True)
     ctx2.route('https://itsmegazord.github.io/**', serve)
     p2 = ctx2.new_page(); p2.goto(BASE + '#cid=friendapp'); p2.wait_for_selector('#v-login.active')
     check(p2.evaluate("localStorage.getItem('mm_client_id')") == '"friendapp"' and not p2.is_visible('#clientId'), 'invite link fills the app ID and hides the box')

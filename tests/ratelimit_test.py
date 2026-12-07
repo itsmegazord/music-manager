@@ -50,7 +50,7 @@ def check(cond, msg):
 PW = sync_playwright().start()
 def fresh():
     b = PW.chromium.launch()
-    ctx = b.new_context(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+    ctx = b.new_context(service_workers='block', bypass_csp=True, viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
     ctx.route('https://itsmegazord.github.io/**', serve)
     ctx.route('https://api.spotify.com/**', handle)
     ctx.route('https://accounts.spotify.com/**', lambda r: r.abort())
@@ -65,7 +65,7 @@ def fresh():
 
 def home_text(pg):
     pg.wait_for_function("""() => { const t = document.querySelector('#plList')?.innerText || '';
-        return t.includes("Couldn't load") || document.querySelector('#plList .pcard'); }""", timeout=30000)
+        return t.includes("Couldn't load") || document.querySelector('#plList .pcard') || document.querySelector('#plList .emptystate'); }""", timeout=30000)
     return pg.inner_text('#plList')
 
 # 1. Short wait: retried quietly, loads normally
