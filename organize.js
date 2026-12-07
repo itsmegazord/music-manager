@@ -20,11 +20,6 @@ const isEmojiOnly = n => { const s = (n || '').trim(); return !!s && EMOJI_ONLY.
 const orgGet = path => api('GET', path);
 
 // ---------- reading playlists ----------
-const normTitle = s => (s || '').toLowerCase()
-  .replace(/\s*[\(\[][^\)\]]*[\)\]]/g, '')          // (feat. X), [Remastered]
-  .replace(/\s+-\s+.*$/, '')                          // " - 2011 Remaster", " - Live"
-  .replace(/[^\p{L}\p{N}]+/gu, '');
-const normArtist = s => (s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 
 function orgEntry(e) {
   const t = entryTrack(e);
@@ -43,16 +38,12 @@ function orgEntry(e) {
            matchKey: normTitle(t.name) + '|' + normArtist(artists[0]?.name) };
 }
 
-async function orgReadPlaylist(pid) {
-  try { return await pageAll(`/playlists/${pid}/items?limit=50&market=from_token`); }
-  catch (e) { if (e.status === 400) return pageAll(`/playlists/${pid}/items?limit=50`); throw e; }
-}
 
 // pid -> { entries:[orgEntry], uris:Set, keys:Map(matchKey -> Set(uri)), artists:Map(key -> count) }
 const orgIdx = new Map();
 async function orgIndex(pid, force) {
   if (!force && orgIdx.has(pid)) return orgIdx.get(pid);
-  const entries = (await orgReadPlaylist(pid)).map(orgEntry);
+  const entries = (await readPlaylistItems(pid)).map(orgEntry);
   const uris = new Set(), keys = new Map(), artists = new Map();
   for (const x of entries) {
     if (x.uri) uris.add(x.uri); if (x.alt) uris.add(x.alt);
@@ -160,7 +151,7 @@ async function orgOpen(pid, force) {
         return { id: h.id, n };
       }).filter(s => s.n > 0).sort((a, b) => b.n - a.n).slice(0, 3);
     }
-    r.status = r.flag ? 'flag' : r.inHomes.length ? 'home' : (emojiSource || inboxSource) ? 'needs' : 'only';
+    r.status = r.flag ? 'flag' : r.inHomes.length ? 'home' : (inboxSource && x.uri && delQueue()[x.uri]) ? 'queued' : (emojiSource || inboxSource) ? 'needs' : 'only';
     rows.push(r);
   }
   O = { src, rows, emojiSource, inboxSource, homes, emojiOthers, filter: null };
@@ -202,7 +193,7 @@ function orgRender() {
       <div class="tiny dim">${plural(rd.total, 'song')} · ${rd.home} already filed${O.emojiSource ? ` · ${rd.needs} need a home` : O.inboxSource ? ` · ${rd.needs} true free agent${rd.needs === 1 ? '' : 's'}` : ''} · ${rd.flagged} flagged</div>
       <div>${st}</div></div>`;
   const n = s => O.rows.filter(r => s === 'all' || r.status === s).length;
-  const tabs = [['needs', O.inboxSource ? 'Free agents' : 'Needs input'], ['flag', 'Flagged'], ['home', O.inboxSource ? 'Already filed' : 'Filed'], ['only', 'Only here'], ['all', 'All']]
+  const tabs = [['needs', O.inboxSource ? 'Free agents' : 'Needs input'], ['queued', 'Waiting to delete'], ['flag', 'Flagged'], ['home', O.inboxSource ? 'Already filed' : 'Filed'], ['only', 'Only here'], ['all', 'All']]
     .filter(([k]) => k === 'all' || n(k));
   $('orgFilters').innerHTML = tabs.map(([k, l]) => `<button class="chip ${O.filter === k ? 'on' : ''}" data-f="${k}">${l} ${n(k)}</button>`).join('');
   $('orgFilters').querySelectorAll('.chip').forEach(c => c.onclick = () => { O.filter = c.dataset.f; orgRender(); });
@@ -211,10 +202,14 @@ function orgRender() {
     const picks = d[r.key] || [];
     const line = r.status === 'home' ? `<div class="s ellipsis">✓ In ${r.inHomes.map(p => esc(orgName(p))).join(', ')}${O.inboxSource ? ' · leaves Free Agents on Apply' : ''}</div>`
       : r.status === 'flag' ? `<div class="s warnc ellipsis">⚠ ${esc(r.flag)}</div>`
+      : r.status === 'queued' ? `<div class="s warnc ellipsis">Rejected in ${esc(delQueue()[r.uri]?.fromName || 'a keeper')} · in final delete review</div>`
       : r.status === 'needs' && O.inboxSource ? `<div class="s ellipsis">Free agent: in no playlist yet</div>`
       : r.status === 'needs' ? `<div class="s warnc ellipsis">No home yet${r.inEmoji.length ? ' (also in ' + r.inEmoji.map(p => esc(orgName(p))).join(' ') + ')' : ''}</div>`
       : `<div class="s ellipsis">Only in this playlist</div>`;
-    const pick = picks.length ? `<div class="to ellipsis">Draft: + ${picks.map(p => esc(orgName(p))).join(', ')}</div>` : '';
+    const pick = picks.length ? `<div class="to ellipsis">Draft: + ${picks.map(p => esc(orgName(p))).join(', ')}</div>`
+      : (r.status === 'needs' || r.status === 'queued') && r.kind === 'track'
+        ? (r.suggest.length ? `<div class="osug ellipsis">Might fit: ${r.suggest.map(x => `${esc(orgName(x.id))} (${x.n} by artist)`).join(', ')}</div>`
+                            : `<div class="osug none ellipsis">No suggestion: no keeper has this artist yet</div>`) : '';
     return `<div class="item" data-key="${esc(r.key)}">
       ${r.art ? `<img src="${esc(r.art)}" alt="" loading="lazy">` : '<div class="ph"></div>'}
       <div class="meta"><div class="t ellipsis">${esc(r.name)}</div><div class="s ellipsis">${esc(r.artist)}</div>${line}${pick}</div>
@@ -323,7 +318,7 @@ async function orgApply() {
       const r = await addVerified(pid, uris);   // re-reads the playlist, adds only missing songs, re-reads to verify
       const dd = orgDraft();
       for (const u of uris) {
-        if (r.verified.has(u)) { ok++; if (dd[u]) { dd[u] = dd[u].filter(x => x !== pid); if (!dd[u].length) delete dd[u]; } }
+        if (r.verified.has(u)) { ok++; markPlaced(u, pid); if (dd[u]) { dd[u] = dd[u].filter(x => x !== pid); if (!dd[u].length) delete dd[u]; } }
         else fail++;
       }
       orgSaveDraft(dd);
@@ -341,6 +336,7 @@ async function orgApply() {
       try {
         const g = await removeAllCopies(src.id, leaving);
         out = leaving.filter(u => g.gone.has(u)).length; outFail = leaving.length - out;
+        leaving.filter(u => g.gone.has(u)).forEach(u => setQueued(u, null));
         orgIdx.delete(src.id);
         apLog(`Free Agents: took out ${out}${outFail ? `, ${outFail} NOT confirmed` : ''}.`);
       } catch (e) { outFail = leaving.length; apLog(`Free Agents: couldn't take songs out (${e.message}). Their copies are safe.`); }
