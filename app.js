@@ -283,7 +283,7 @@ async function loadPicker() {
     } catch (e) {
       // Paused or offline: show the playlists saved on this phone so swiping can continue.
       const cached = LS.get('owned');
-      if (!(e.rateLimited || e.message.startsWith('Network')) || !cached || !cached.length || !cached[0].owner) throw e;
+      if (!(e.rateLimited || e.message.startsWith('Network')) || !cached || !cached.length) throw e;
       owned = cached; ownedFresh = false; me = me || LS.get('me') || {};
       notice = `<div class="sumcard"><div class="tiny">${esc(e.message)} You can still swipe saved playlists. Sound and applying changes come back when the pause ends.</div></div>`;
     }
