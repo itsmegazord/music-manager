@@ -8,6 +8,8 @@ function sessionKeys() {
   try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith('mm_session_')) out.push(k.slice(3)); } } catch {}
   return out;
 }
+// A saved session whose playlist no longer exists in your Spotify (you deleted it there).
+function playlistGone(pid) { const o = LS.get('owned_all'); return !!(o && isMine(o.user) && Array.isArray(o.ids) && !o.ids.includes(pid)); }
 // Unapplied decisions in every playlist you've swiped, so nothing waiting is forgotten.
 function pendingByPlaylist() {
   const out = [];
@@ -20,7 +22,7 @@ function pendingByPlaylist() {
       else if (d === 'remove' && !(s.applied || {})[t.uri]) rem++;
       else if (d === 'keep' && ((s.adds || {})[t.uri] || []).some(p => !(s.addsApplied || {})[t.uri + '|' + p])) file++;
     }
-    out.push({ pid: s.pid, name: s.name, rem, file, left, total: s.tracks.length, fa: isInboxName(s.name) });
+    out.push({ pid: s.pid, name: s.name, rem, file, left, total: s.tracks.length, fa: isInboxName(s.name), gone: playlistGone(s.pid), restored: !!s.restored });
   }
   return out;
 }
@@ -33,7 +35,7 @@ function libraryIndex() {
   for (const [pid, c] of Object.entries(cache)) if (mine.has(pid)) (c.uris || []).forEach(u => add(u, pid));
   const flags = new Map();
   for (const k of sessionKeys()) {
-    const s = readSession(k); if (!s || !s.tracks || !isMine(s.user)) continue;
+    const s = readSession(k); if (!s || !s.tracks || !isMine(s.user) || playlistGone(s.pid)) continue;
     for (const t of s.tracks) {
       if ((s.applied || {})[t.uri] || (s.movedOut || {})[t.uri]) continue;
       add(t.uri, s.pid);
@@ -70,7 +72,7 @@ function syncState() {
 
 // ---------- Home dashboard ----------
 function dashHTML() {
-  const pend = pendingByPlaylist(), last0 = LS.get('last_session'), last = last0 && isMine(last0.user) ? last0 : null;
+  const pend = pendingByPlaylist().filter(p => !p.gone), last0 = LS.get('last_session'), last = last0 && isMine(last0.user) ? last0 : null;
   const pendingN = pend.reduce((a, p) => a + p.rem + p.file, 0);
   const lastP = last && pend.find(p => p.pid === last.pid);
   const fa = ownedList().find(p => isInboxName(p.name));
@@ -180,10 +182,17 @@ $('libSort').onchange = e => { LIB.sort = e.target.value; renderLibrary(); };
 $('libSearch').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); });
 
 // ---------- Activity ----------
+const STATUS_LABEL = { done: 'Done', partial: 'Partly done', stopped: 'Stopped · nothing changed' };
+function storageUse() {
+  let bytes = 0, damaged = [];
+  try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (!k.startsWith('mm_')) continue; bytes += (k.length + (localStorage.getItem(k) || '').length) * 2; if (k.startsWith('mm_damaged_')) damaged.push(k); } } catch {}
+  return { kb: Math.round(bytes / 1024), pct: Math.round(bytes / (5 * 1024 * 1024) * 100), damaged };
+}
 const KIND_LABEL = { apply: 'Apply changes', delete: 'Permanent delete', organize: 'Filing', merge: 'Merge into Free Agents', restore: 'Put back' };
 function openActivity() {
   show('activity');
-  const sync = syncState(), inter = interrupted(), pend = pendingByPlaylist().filter(p => p.rem + p.file);
+  const sync = syncState(), inter = interrupted(), all = pendingByPlaylist(), pend = all.filter(p => !p.gone && p.rem + p.file), gone = all.filter(p => p.gone);
+  const st = storageUse();
   const j = journal().filter(x => isMine(x.user) && x.status !== 'dismissed' && x.status !== 'running').slice(-12).reverse();
   const nQ = Object.values(delQueue()).filter(mineQ).length, nDel = (LS.get('removed_log') || []).filter(x => !x.restored && isMine(x.user)).length;
   const d = diagGet();
@@ -198,10 +207,13 @@ function openActivity() {
   h += `<h3 class="sec">Waiting to apply</h3>` + (pend.length ? pend.map(p => `<button class="item act-row" data-open="${esc(p.pid)}" data-name="${esc(p.name)}">
       <span class="meta"><span class="t ellipsis">${esc(p.name)}</span><span class="s">${[p.file ? `${p.file} to file` : '', p.rem ? `${p.rem} to ${p.fa ? 'delete' : 'remove'}` : ''].filter(Boolean).join(' · ')} · only on this phone</span></span><span class="chev">›</span></button>`).join('')
     : '<p class="tiny dim">Nothing. Decisions stay on this phone until you review and apply them.</p>');
+  if (gone.length) h += `<h3 class="sec">Playlists no longer in Spotify</h3><p class="tiny dim">You deleted these in Spotify. Their saved progress on this phone can't be applied anymore. Removing it changes nothing in Spotify; your listening history is kept.</p>`
+    + gone.map(p => `<div class="item act-row"><span class="meta"><span class="t ellipsis">${esc(p.name)}</span><span class="s">${p.rem + p.file ? `${p.rem + p.file} unapplied decision${p.rem + p.file === 1 ? '' : 's'} · ` : ''}${plural(p.total, 'song')} saved</span></span>
+      <button class="sm" data-forget="${esc(p.pid)}">Remove</button></div>`).join('');
   h += `<div class="row2"><button id="btnActFinal">Final review${nQ ? ` (${nQ})` : ''}</button><button id="btnActDeleted">Recently deleted${nDel ? ` (${nDel})` : ''}</button></div>`;
   h += `<h3 class="sec">Changes made in Spotify</h3>` + (j.length ? j.map(x => `<div class="jrow"><span class="jdot ${x.status}" aria-hidden="true"></span><div class="meta">
       <div class="t">${esc(KIND_LABEL[x.kind] || x.kind)}${x.name ? ' · ' + esc(x.name) : ''}</div>
-      <div class="s">${x.status === 'done' ? 'Done' : 'Partly done'} · ${esc(x.summary || '')} · ${ago(x.end || x.at)}</div></div></div>`).join('') : '<p class="tiny dim">None yet.</p>');
+      <div class="s">${STATUS_LABEL[x.status] || x.status}${x.status === 'stopped' ? '' : ' · ' + esc(x.summary || '')} · ${ago(x.end || x.at)}</div></div></div>`).join('') : '<p class="tiny dim">None yet.</p>');
   h += `<h3 class="sec">Spotify usage on this phone</h3>
     <div class="diag">
       <div><b>${d.today}</b><span>requests today</span></div><div><b>${d.total}</b><span>since ${new Date(d.since).toLocaleDateString()}</span></div>
@@ -209,6 +221,8 @@ function openActivity() {
     ${topOps.length ? `<div class="tiny dim">Today: ${topOps.map(([k, n]) => `${esc(k)} ×${n}`).join(' · ')}</div>` : ''}
     <p class="tiny dim">Spotify doesn't show how much of its limit is left or when it resets, so the app can't either. It counts its own requests and stops asking as soon as Spotify says no.</p>
     ${d.events.length ? `<details><summary class="tiny">Recent limits and errors (${d.events.length})</summary>${d.events.slice(-10).reverse().map(e => `<div class="tiny dim">${new Date(e.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} · ${esc(e.kind)} · ${esc(e.detail)}</div>`).join('')}</details>` : ''}
+    <div class="tiny ${st.pct > 70 ? 'warnc' : 'dim'}">Storage on this phone: ${st.kb >= 1024 ? (st.kb / 1024).toFixed(1) + ' MB' : st.kb + ' KB'} of about 5 MB (${st.pct}%)${st.pct > 70 ? '. Getting full: save a backup and remove progress for playlists you no longer use.' : ''}</div>
+    ${st.damaged.length ? `<div class="card2"><div class="t">Some saved data couldn't be read (${st.damaged.length})</div><div class="tiny dim">The app started those parts fresh and kept the unreadable copies. They can't be repaired here. Removing them frees space.</div><div class="row2"><button class="sm" id="btnDamagedClear">Remove unreadable copies</button></div></div>` : ''}
     <button id="btnDiagCopy">Copy diagnostics</button>
     <p class="tiny dim">Counts and settings only. No login, no song or playlist names.</p>`;
   $('actBody').innerHTML = h;
@@ -217,6 +231,12 @@ function openActivity() {
   $('actBody').querySelectorAll('[data-finish]').forEach(b => b.onclick = () => finishInterrupted(b.dataset.finish));
   $('btnActDeleted').onclick = openDeleted;
   $('btnActFinal').onclick = () => { const fa = ownedList().find(p => isInboxName(p.name)); if (fa) openSession(fa.id, fa.name); else toast('No Free Agents playlist yet.'); };
+  $('actBody').querySelectorAll('[data-forget]').forEach(b => b.onclick = () => {
+    const p = gone.find(x => x.pid === b.dataset.forget);
+    if (!confirm(`Remove saved progress for "${p.name}" from this phone?\n\nThe playlist is already deleted in Spotify. Nothing in Spotify changes.`)) { pinViewport(); return; }
+    pinViewport(); LS.del('session_' + p.pid); const l = LS.get('last_session'); if (l && l.pid === p.pid) LS.del('last_session'); openActivity();
+  });
+  if ($('btnDamagedClear')) $('btnDamagedClear').onclick = () => { if (!confirm('Remove the unreadable copies? This can\'t be undone.')) { pinViewport(); return; } pinViewport(); st.damaged.forEach(k => localStorage.removeItem(k)); openActivity(); };
   $('btnDiagCopy').onclick = async () => { await copyText(diagnosticsText()); toast('Diagnostics copied. Paste them into Claude or ChatGPT.'); };
 }
 // Finishing an interrupted run = opening the same place and applying again. Every apply re-reads Spotify first.
@@ -245,7 +265,8 @@ function diagnosticsText() {
     interrupted: interrupted().length,
     local: { playlistsSaved: (LS.get('owned') || []).length, sessions: pend.length, undecided: pend.reduce((a, p) => a + p.left, 0),
              pending: pend.reduce((a, p) => a + p.rem + p.file, 0), finalReview: Object.keys(delQueue()).length,
-             songsKnown: Object.keys(LS.get('track_meta') || {}).length, storageKB: Math.round(bytes / 1024) }
+             songsKnown: Object.keys(LS.get('track_meta') || {}).length, storageKB: Math.round(bytes / 1024), damaged: storageUse().damaged.length,
+             gonePlaylists: pend.filter(p => p.gone).length }
   };
   return JSON.stringify(out, null, 1);
 }

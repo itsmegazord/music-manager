@@ -307,14 +307,15 @@ async function orgApply() {
     for (const pid of pids) { if (!byTarget.has(pid)) byTarget.set(pid, []); byTarget.get(pid).push(r.uri); }
   }
   $('orgBatch').classList.add('hidden');
+  // The apply screen is shared with the swipe flow: point its buttons here, give them back on Done.
+  $('btnApplyDone').onclick = () => { $('btnApplyDone').onclick = SWIPE_APPLY_BTNS[0]; $('btnApplyRetry').onclick = SWIPE_APPLY_BTNS[1]; orgOpen(src.id); };
+  if (cannotStart(orgApply)) return;
   journalBegin('organize', 'Filing from ' + src.name, { pid: src.id, name: src.name });
   show('apply');
   $('apLog').innerHTML = ''; $('apIcon').className = 'logo spin'; $('apIcon').textContent = '↻';
   $('apTitle').textContent = 'Applying…'; $('apMsg').textContent = 'Keep the app open until this finishes.';
   $('btnApplyDone').classList.add('hidden'); $('btnApplyRetry').classList.add('hidden');
-  // The apply screen is shared with the swipe flow: point its buttons here, give them back on Done.
   $('btnApplyRetry').onclick = orgApply;
-  $('btnApplyDone').onclick = () => { $('btnApplyDone').onclick = SWIPE_APPLY_BTNS[0]; $('btnApplyRetry').onclick = SWIPE_APPLY_BTNS[1]; orgOpen(src.id); };
   let ok = 0, fail = 0, out = 0, outFail = 0;
   const picked = Object.keys(d);
   for (const [pid, uris] of byTarget) {
@@ -346,7 +347,7 @@ async function orgApply() {
       } catch (e) { outFail = leaving.length; apLog(`Free Agents: couldn't take songs out (${e.message}). Their copies are safe.`); }
     }
   }
-  journalEnd(fail || outFail ? 'partial' : 'done', fail || outFail ? `${fail + outFail} not done` : `${ok} copied`);
+  journalEnd(jStatus(fail || outFail), fail || outFail ? `${fail + outFail} not done` : `${ok} copied`);
   if (fail || outFail) {
     $('apIcon').className = 'logo bad'; $('apIcon').textContent = '!';
     $('apTitle').textContent = `${fail + outFail} change${fail + outFail === 1 ? '' : 's'} didn't go through`;
@@ -451,6 +452,8 @@ function orgMergeConfirm() {
   if (ok) orgMergeRun();
 }
 async function orgMergeRun() {
+  $('btnApplyDone').onclick = () => { $('btnApplyDone').onclick = SWIPE_APPLY_BTNS[0]; $('btnApplyRetry').onclick = SWIPE_APPLY_BTNS[1]; orgIdx.clear(); orgOpenPicker(); };
+  if (cannotStart(orgMergeRun)) return;
   journalBegin('merge', 'Merge into Free Agents', {});
   show('apply');
   $('apLog').innerHTML = ''; $('apIcon').className = 'logo spin'; $('apIcon').textContent = '↻';
@@ -497,7 +500,7 @@ async function orgMergeRun() {
       outFA = faOut.filter(u => g.gone.has(u)).length; bad += faOut.length - outFA;
       apLog(`Free Agents: took out ${outFA} already in kept playlists.`);
     }
-    journalEnd(bad ? 'partial' : 'done', bad ? `${bad} not done` : `${copied} in Free Agents`);
+    journalEnd(jStatus(bad), bad ? `${bad} not done` : `${copied} in Free Agents`);
     if (bad) {
       $('apIcon').className = 'logo bad'; $('apIcon').textContent = '!';
       $('apTitle').textContent = `${bad} change${bad === 1 ? '' : 's'} didn't go through`;
@@ -509,7 +512,7 @@ async function orgMergeRun() {
       $('apMsg').textContent = `${emptied} taken out of old playlists${outFA ? `, ${outFA} out of Free Agents` : ''}. Next: organize Free Agents.`;
     }
   } catch (e) {
-    journalEnd('partial', e.message);
+    journalEnd(jStatus(1), e.message);
     $('apIcon').className = 'logo bad'; $('apIcon').textContent = '!';
     $('apTitle').textContent = 'Stopped';
     $('apMsg').textContent = `${e.message} Nothing is taken out without a verified copy. Try again to resume.`;
