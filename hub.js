@@ -225,7 +225,8 @@ function openActivity() {
       + `<p class="secnote">Saved on this phone until you review and apply.</p>`
     : `<div class="caughtup"><div class="t">You're all caught up</div><div class="s">No changes waiting to apply. Decisions stay on this phone until you review and apply them.</div></div>`);
   h += `<div class="group">
-      <button class="grow nav" id="btnActFinal">Final review${nQ ? ` <span class="val">${nQ}</span>` : ''}</button>
+      ${nQ ? `<button class="grow nav" id="btnActFinal">Final review <span class="val">${nQ}</span></button>`
+        : `<div class="grow static" id="btnActFinal" aria-disabled="true">Final review <span class="val">Nothing waiting</span></div>`}
       <button class="grow nav" id="btnActDeleted">Recently deleted${nDel ? ` <span class="val">${nDel}</span>` : ''}</button></div>`;
   const SHORT = { apply: 'Applied', delete: 'Permanent delete', organize: 'Filed', merge: 'Merge', restore: 'Put back' };
   h += `<h3 class="sec">Change history</h3>` + (j.length ? `<div class="feed">` + j.map(x => `<div class="frow"><span class="jdot ${x.status}" aria-hidden="true"></span>
@@ -252,7 +253,13 @@ function openActivity() {
   $('actBody').querySelectorAll('[data-dismiss]').forEach(b => b.onclick = () => { dismissJournal(b.dataset.dismiss); openActivity(); });
   $('actBody').querySelectorAll('[data-finish]').forEach(b => b.onclick = () => finishInterrupted(b.dataset.finish));
   $('btnActDeleted').onclick = openDeleted;
-  $('btnActFinal').onclick = () => { const fa = ownedList().find(p => isInboxName(p.name)); if (fa) openSession(fa.id, fa.name); else toast('No Free Agents playlist yet.'); };
+  // Final review = the songs waiting for permanent delete. With some waiting, go straight to that list on the review
+  // screen (deleting still needs its own confirmation there). With none, the row only says so.
+  if (nQ) $('btnActFinal').onclick = async () => {
+    const fa = ownedList().find(p => isInboxName(p.name)); if (!fa) { toast('No Free Agents playlist yet.'); return; }
+    await openSession(fa.id, fa.name);
+    if (S && S.pid === fa.id) { openReview(); const d = document.querySelector('#rvBody [data-g=del]'); if (d) d.previousElementSibling?.previousElementSibling?.scrollIntoView({ block: 'start' }); }
+  };
   $('actBody').querySelectorAll('[data-forget]').forEach(b => b.onclick = () => {
     const p = gone.find(x => x.pid === b.dataset.forget);
     if (!confirm(`Remove saved progress for "${p.name}" from this phone?\n\nThe playlist is already deleted in Spotify. Nothing in Spotify changes.`)) { pinViewport(); return; }
