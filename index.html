@@ -16,7 +16,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-192.png">
 <title>Music Manager</title>
-<link rel="stylesheet" href="style.css?v=33">
+<link rel="stylesheet" href="style.css?v=34">
 </head>
 <body>
 <div id="bgArt" aria-hidden="true"></div>
@@ -67,7 +67,7 @@
 <section id="v-activity" class="view">
   <header class="bar">
     <button id="btnActHome" class="icon" aria-label="Home">‹</button>
-    <div class="bar-title"><div>Activity</div><div class="tiny dim">Changes, waiting items, usage</div></div>
+    <div class="bar-title"><div>Activity</div></div>
     <span style="width:44px"></span>
   </header>
   <div id="actBody" class="list"></div>
@@ -195,29 +195,38 @@
 
 <!-- SETTINGS SHEET -->
 <div id="sheet" class="sheet hidden">
-  <div class="sheet-body">
-    <h3>Settings</h3>
+  <div class="sheet-body settings" role="dialog" aria-labelledby="setTitle">
+    <div class="set-head"><h3 id="setTitle">Settings</h3><button id="btnCloseSheet" class="donebtn">Done</button></div>
     <h4 class="setsec">Listening</h4>
-    <label class="row"><span>Sound while swiping</span>
-      <select id="optSound"><option value="full">Full songs (Premium)</option><option value="preview">30-second previews</option><option value="silent">Silent sorting</option></select></label>
-    <label class="row"><span>Auto-play next song</span><input type="checkbox" id="optAuto"></label>
-    <label class="row"><span>Start songs at</span>
-      <select id="optStart"><option value="0">Beginning</option><option value="0.33">One third in</option><option value="0.5">Halfway</option></select></label>
-    <label class="row"><span>Session goal</span>
-      <select id="optGoal"><option value="10">10 songs</option><option value="20">20 songs</option><option value="50">50 songs</option><option value="0">No goal</option></select></label>
+    <div class="group">
+      <label class="row"><span>Sound</span>
+        <select id="optSound"><option value="full">Full songs</option><option value="preview">30s previews</option><option value="silent">Silent</option></select></label>
+      <label class="row"><span>Auto-play next song</span><input type="checkbox" id="optAuto" class="switch" role="switch"></label>
+      <label class="row"><span>Start songs at</span>
+        <select id="optStart"><option value="0">Beginning</option><option value="0.33">One third in</option><option value="0.5">Halfway</option></select></label>
+      <label class="row"><span>Session goal</span>
+        <select id="optGoal"><option value="10">10 songs</option><option value="20">20 songs</option><option value="50">50 songs</option><option value="0">No goal</option></select></label>
+    </div>
     <h4 class="setsec">Your data</h4>
-    <button id="btnBackup">Save a backup</button>
-    <button id="btnRestore">Restore from a backup…</button>
-    <input type="file" id="restoreFile" accept=".json,application/json" hidden>
-    <button id="btnDeleted">Recently deleted</button>
-    <button id="btnExport">Export a playlist summary for ChatGPT</button>
+    <div class="group">
+      <button id="btnBackup" class="grow">Save a backup</button>
+      <button id="btnRestore" class="grow nav">Restore a backup</button>
+      <input type="file" id="restoreFile" accept=".json,application/json" hidden>
+      <button id="btnDeleted" class="grow nav">Recently deleted</button>
+      <button id="btnExport" class="grow nav">Export for ChatGPT</button>
+    </div>
     <h4 class="setsec">Account</h4>
-    <button id="btnInvite">Copy invite link for a friend</button>
-    <button id="btnLogout">Log out</button>
-    <button id="btnErase" class="danger-outline">Erase everything on this phone…</button>
-    <button id="btnCloseSheet" class="primary">Close</button>
-    <p id="appVersion" class="tiny dim center-text" style="margin:0"></p>
-    <p class="tiny faint center-text" style="margin:0">Song details, artwork and audio are provided by Spotify. Music Manager is not made by or affiliated with Spotify.</p>
+    <div class="group">
+      <button id="btnInvite" class="grow">Copy invite link</button>
+      <button id="btnLogout" class="grow">Log out</button>
+    </div>
+    <div class="group">
+      <button id="btnErase" class="grow danger">Erase everything on this phone</button>
+    </div>
+    <div class="setfoot">
+      <p id="appVersion"></p>
+      <p>Song details, artwork and audio are provided by Spotify. Music Manager is not made by or affiliated with Spotify.</p>
+    </div>
   </div>
 </div>
 
@@ -273,10 +282,10 @@
   <button data-tab="activity"><span class="ti ti-act" aria-hidden="true"></span><span>Activity</span></button>
 </nav>
 
-<script src="app.js?v=33"></script>
-<script src="organize.js?v=33"></script>
-<script src="hub.js?v=33"></script>
-<script src="backup.js?v=33"></script>
-<script src="sw-register.js?v=33"></script>
+<script src="app.js?v=34"></script>
+<script src="organize.js?v=34"></script>
+<script src="hub.js?v=34"></script>
+<script src="backup.js?v=34"></script>
+<script src="sw-register.js?v=34"></script>
 </body>
 </html>

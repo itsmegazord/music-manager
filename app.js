@@ -9,7 +9,7 @@ const SCOPES = [
   'user-library-read', 'user-library-modify'   // Liked Songs (added in 1.1; needs one new login)
 ].join(' ');
 const API = 'https://api.spotify.com/v1';
-const APP_VERSION = '1.3.0';   // keep in sync with version.json
+const APP_VERSION = '1.3.1';   // keep in sync with version.json
 const HOLDING_NAME = 'Music Manager Holding';   // retired: its songs get merged into Free Agents
 const FREE_AGENTS_NAME = 'Free Agents';
 // Playlists that stay. Everything else gets merged into Free Agents. Can be changed per playlist on the merge screen.
@@ -677,7 +677,7 @@ function updateSoundUI() {
   document.body.classList.toggle('silent', silent);
   const t = S && S.tracks[S.index];
   if ($('lnkSpotify')) { $('lnkSpotify').classList.toggle('hidden', !(t && t.id)); if (t && t.id) $('lnkSpotify').href = 'https://open.spotify.com/track/' + encodeURIComponent(t.id); }
-  if (silent) { $('ptime').textContent = 'Silent sorting: no audio, nothing sent to Spotify while you swipe.'; $('previewBox').classList.add('hidden'); }
+  if (silent) { $('ptime').textContent = 'No audio or Spotify requests while swiping.'; $('previewBox').classList.add('hidden'); }
 }
 function cycleSound() {
   const next = SOUND_MODES[(SOUND_MODES.indexOf(settings.sound) + 1) % SOUND_MODES.length];
@@ -801,8 +801,9 @@ function cardHTML(t, cls) {
     </div>
     <div class="info">
       <div class="title">${esc(t.name)}</div>
-      <div class="artist ellipsis">${esc(t.artist)}${t.album ? ' · ' + esc(t.album) : ''}</div>
-      <div class="facts">${heard}${facts.map(f => `<span>${f}</span>`).join('')}${dup}</div>
+      <div class="artist ellipsis">${esc(t.artist)}${t.album && normName(t.album) !== normName(t.name) && normName(t.album) !== normName(t.artist) ? ' · ' + esc(t.album) : ''}</div>
+      <div class="metaline">${facts.join(' · ')}</div>
+      ${heard || dup ? `<div class="facts">${heard}${dup}</div>` : ''}
     </div></div>`;
 }
 
@@ -1238,7 +1239,7 @@ function openReview() {
     '<div data-g="del">' + st.deletes.map(t => row(t, `<div class="s warnc">${S.queued[t.uri] ? 'Rejected in ' + esc(plName(S.queued[t.uri])) : 'Swiped left here'}</div>`,
       `<button class="pill again" data-again="${esc(t.uri)}" aria-label="Swipe again">↺</button>`)).join('') + '</div>'
     + (hasLiked() ? `<label class="row likerow"><span id="likeInfo">Also remove from Liked Songs <span class="dim">(checking…)</span></span>
-        <input type="checkbox" id="optUnlike" ${settings.unlike !== false ? 'checked' : ''}></label>`
+        <input type="checkbox" id="optUnlike" class="switch" role="switch" ${settings.unlike !== false ? 'checked' : ''}></label>`
       : `<p class="tiny warnc">Liked Songs isn't connected, so hearts stay as they are. Connect it from the home screen.</p>`), 'danger');
   const later = [];
   if (st.undecided) later.push(`${plural(st.undecided, 'song')} not reviewed yet`);
@@ -1537,7 +1538,7 @@ async function exportPlaylists() {
     $('sheet').classList.add('hidden');
     $('exportSheet').classList.remove('hidden');
   } catch (e) { toast("Export failed: " + e.message, 5000); }
-  finally { btn.disabled = false; btn.textContent = 'Export a playlist summary for ChatGPT'; }
+  finally { btn.disabled = false; btn.textContent = 'Export for ChatGPT'; }
 }
 async function copyExport() {
   const ta = $('exportText');
@@ -1664,7 +1665,10 @@ $('btnExportCopy').onclick = copyExport;
 $('btnExportClose').onclick = () => $('exportSheet').classList.add('hidden');
 $('btnLogin').onclick = login;
 $('btnSettings').onclick = () => { $('appVersion').textContent = 'Music Manager ' + APP_VERSION; $('optAuto').checked = settings.autoplay; $('optSound').value = settings.sound; $('optStart').value = String(settings.start); $('optGoal').value = String(settings.goal);
-  const nDel = (LS.get('removed_log') || []).filter(x => !x.restored && isMine(x.user)).length; const bk = backupInfo(); $('btnBackup').textContent = $('btnBackup').classList.contains('primary') ? $('btnBackup').textContent : bk ? `Save a backup (last: ${bk.at.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })})` : 'Save a backup'; $('btnDeleted').textContent = nDel ? `Recently deleted (${nDel})` : 'Recently deleted'; $('sheet').classList.remove('hidden'); };
+  const nDel = (LS.get('removed_log') || []).filter(x => !x.restored && isMine(x.user)).length; const bk = backupInfo();
+  if (!$('btnBackup').classList.contains('primary')) $('btnBackup').innerHTML = 'Save a backup' + (bk ? ` <span class="val">Last: ${esc(bk.at.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))}</span>` : ' <span class="val">Never</span>');
+  $('btnDeleted').innerHTML = 'Recently deleted' + (nDel ? ` <span class="val">${nDel}</span>` : '');
+  $('sheet').classList.remove('hidden'); };
 $('btnCloseSheet').onclick = () => $('sheet').classList.add('hidden');
 $('sheet').onclick = e => { if (e.target.id === 'sheet') $('sheet').classList.add('hidden'); };
 $('optAuto').onchange = e => { settings.autoplay = e.target.checked; LS.set('settings', settings); };

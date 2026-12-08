@@ -89,7 +89,7 @@ function dashHTML() {
     ${backupNudge(heard + pendingN) ? `<button class="tipline" id="btnDashBackup">${esc(backupNudge(heard + pendingN))}</button>` : ''}
     ${interN ? `<button class="alertrow" data-tab="activity">⚠ ${plural(interN, 'change')} didn't finish. Tap to finish safely.</button>` : ''}
     ${cont ? `<button class="continue" id="btnContinue" data-id="${esc(cont.pid)}" data-name="${esc(cont.name)}">
-      <span class="c-k">${lastP && lastP.left ? 'Continue where you left off' : 'Start sorting'}</span>
+      <span class="c-k">${lastP && lastP.left ? 'Continue' : 'Start sorting'}</span>
       <span class="c-n ellipsis">${esc(cont.name)}</span><span class="c-s">${esc(cont.sub)}</span>
       <span class="c-go" aria-hidden="true">▶</span></button>` : ''}
     <div class="stats3">
@@ -207,33 +207,46 @@ function openActivity() {
   const d = diagGet();
   const topOps = Object.entries(d.todayOps).sort((a, b) => b[1] - a[1]).slice(0, 6);
   const hitRate = d.hits + d.misses ? Math.round(d.hits / (d.hits + d.misses) * 100) : null;
+  const n = x => x >= 1024 ? (x / 1024).toFixed(1) + ' MB' : x + ' KB';
   let h = `<div class="syncline ${sync.cls}" role="status"><span class="dot" aria-hidden="true"></span>${esc(sync.text)}</div>`;
-  if (coolUntil() > Date.now()) h += `<p class="tiny dim">${esc(rateLimitError().message)} Swiping, Library and previews keep working.</p>`;
-  if (inter.length) h += `<h3 class="sec warnc">Didn't finish (${inter.length})</h3><p class="tiny dim">The app stopped part-way (closed, lost signal or Spotify paused it). Nothing was taken out of a playlist without a checked copy. Finishing re-reads Spotify first, so nothing is doubled.</p>`
+  // Warnings that need you stay at the top, never folded away.
+  if (coolUntil() > Date.now()) h += `<div class="notecard warn" role="status">${esc(rateLimitError().message)} Swiping, Library and previews keep working.</div>`;
+  if (inter.length) h += `<h3 class="sec warnc">Didn't finish</h3><p class="secnote">Stopped part-way. Nothing left a playlist without a checked copy; finishing re-reads Spotify first.</p>`
     + inter.map(x => `<div class="card2"><div class="t">${esc(KIND_LABEL[x.kind] || x.kind)}${x.name ? ' · ' + esc(x.name) : ''}</div>
       <div class="tiny dim">Started ${ago(x.at)} · last step: ${esc((x.steps || []).slice(-1)[0] || 'none recorded')}</div>
       <div class="row2"><button class="primary sm" data-finish="${esc(x.id)}">Finish safely</button><button class="sm" data-dismiss="${esc(x.id)}">Hide</button></div></div>`).join('');
-  h += `<h3 class="sec">Waiting to apply</h3>` + (pend.length ? pend.map(p => `<button class="item act-row" data-open="${esc(p.pid)}" data-name="${esc(p.name)}">
-      <span class="meta"><span class="t ellipsis">${esc(p.name)}</span><span class="s">${[p.file ? `${p.file} to file` : '', p.rem ? `${p.rem} to ${p.fa ? 'delete' : 'remove'}` : ''].filter(Boolean).join(' · ')} · only on this phone</span></span><span class="chev">›</span></button>`).join('')
-    : '<p class="tiny dim">Nothing. Decisions stay on this phone until you review and apply them.</p>');
-  if (gone.length) h += `<h3 class="sec">Playlists no longer in Spotify</h3><p class="tiny dim">You deleted these in Spotify. Their saved progress on this phone can't be applied anymore. Removing it changes nothing in Spotify; your listening history is kept.</p>`
-    + gone.map(p => `<div class="item act-row"><span class="meta"><span class="t ellipsis">${esc(p.name)}</span><span class="s">${p.rem + p.file ? `${p.rem + p.file} unapplied decision${p.rem + p.file === 1 ? '' : 's'} · ` : ''}${plural(p.total, 'song')} saved</span></span>
-      <button class="sm" data-forget="${esc(p.pid)}">Remove</button></div>`).join('');
-  h += `<div class="row2"><button id="btnActFinal">Final review${nQ ? ` (${nQ})` : ''}</button><button id="btnActDeleted">Recently deleted${nDel ? ` (${nDel})` : ''}</button></div>`;
-  h += `<h3 class="sec">Changes made in Spotify</h3>` + (j.length ? j.map(x => `<div class="jrow"><span class="jdot ${x.status}" aria-hidden="true"></span><div class="meta">
-      <div class="t">${esc(KIND_LABEL[x.kind] || x.kind)}${x.name ? ' · ' + esc(x.name) : ''}</div>
-      <div class="s">${STATUS_LABEL[x.status] || x.status}${x.status === 'stopped' ? '' : ' · ' + esc(x.summary || '')} · ${ago(x.end || x.at)}</div></div></div>`).join('') : '<p class="tiny dim">None yet.</p>');
-  h += `<h3 class="sec">Spotify usage on this phone</h3>
+  if (gone.length) h += `<h3 class="sec warnc">Needs attention</h3><p class="secnote">Deleted in Spotify, so this saved progress can't be applied. Removing it doesn't change Spotify; your listening history stays.</p>`
+    + `<div class="group">` + gone.map(p => `<div class="grow static"><span class="gmain"><span class="t ellipsis">${esc(p.name)}</span>
+      <span class="s">Deleted in Spotify · ${p.rem + p.file ? `${p.rem + p.file} unapplied decision${p.rem + p.file === 1 ? '' : 's'} · ` : ''}${plural(p.total, 'song')} saved</span></span>
+      <button class="textbtn danger" data-forget="${esc(p.pid)}">Remove</button></div>`).join('') + `</div>`;
+  h += `<h3 class="sec">Waiting to apply</h3>` + (pend.length
+    ? `<div class="group">` + pend.map(p => `<button class="grow nav" data-open="${esc(p.pid)}" data-name="${esc(p.name)}"><span class="gmain"><span class="t ellipsis">${esc(p.name)}</span>
+      <span class="s">${[p.file ? `${p.file} to file` : '', p.rem ? `${p.rem} to ${p.fa ? 'delete' : 'remove'}` : ''].filter(Boolean).join(' · ')}</span></span></button>`).join('') + `</div>`
+      + `<p class="secnote">Saved on this phone until you review and apply.</p>`
+    : `<div class="caughtup"><div class="t">You're all caught up</div><div class="s">No changes waiting to apply. Decisions stay on this phone until you review and apply them.</div></div>`);
+  h += `<div class="group">
+      <button class="grow nav" id="btnActFinal">Final review${nQ ? ` <span class="val">${nQ}</span>` : ''}</button>
+      <button class="grow nav" id="btnActDeleted">Recently deleted${nDel ? ` <span class="val">${nDel}</span>` : ''}</button></div>`;
+  const SHORT = { apply: 'Applied', delete: 'Permanent delete', organize: 'Filed', merge: 'Merge', restore: 'Put back' };
+  h += `<h3 class="sec">Change history</h3>` + (j.length ? `<div class="feed">` + j.map(x => `<div class="frow"><span class="jdot ${x.status}" aria-hidden="true"></span>
+      <div class="meta"><div class="t ellipsis">${esc(x.name || KIND_LABEL[x.kind] || x.kind)}</div>
+      <div class="s">${esc(SHORT[x.kind] || x.kind)} · ${STATUS_LABEL[x.status] || x.status}${x.status === 'stopped' || !x.summary ? '' : ' · ' + esc(x.summary)}</div></div>
+      <time class="ftime">${ago(x.end || x.at)}</time></div>`).join('') + `</div>` : '<p class="secnote">No changes made in Spotify yet.</p>');
+  h += `<h3 class="sec">Spotify usage</h3>
     <div class="diag">
       <div><b>${d.today}</b><span>requests today</span></div><div><b>${d.total}</b><span>since ${new Date(d.since).toLocaleDateString()}</span></div>
       <div><b>${hitRate == null ? '–' : hitRate + '%'}</b><span>saved reads used</span></div><div><b>${d.deduped}</b><span>repeats avoided</span></div></div>
-    ${topOps.length ? `<div class="tiny dim">Today: ${topOps.map(([k, n]) => `${esc(k)} ×${n}`).join(' · ')}</div>` : ''}
-    <p class="tiny dim">Spotify doesn't show how much of its limit is left or when it resets, so the app can't either. It counts its own requests and stops asking as soon as Spotify says no.</p>
-    ${d.events.length ? `<details><summary class="tiny">Recent limits and errors (${d.events.length})</summary>${d.events.slice(-10).reverse().map(e => `<div class="tiny dim">${new Date(e.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} · ${esc(e.kind)} · ${esc(e.detail)}</div>`).join('')}</details>` : ''}
-    <div class="tiny ${st.pct > 70 ? 'warnc' : 'dim'}">Storage on this phone: ${st.kb >= 1024 ? (st.kb / 1024).toFixed(1) + ' MB' : st.kb + ' KB'} of about 5 MB (${st.pct}%)${st.pct > 70 ? '. Getting full: save a backup and remove progress for playlists you no longer use.' : ''}</div>
+    <div class="storage ${st.pct > 70 ? 'warn' : ''}"><div class="srow"><span>Storage on this phone</span><span>${n(st.kb)} of about 5 MB</span></div>
+      <i class="mini" role="progressbar" aria-valuenow="${st.pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Storage used"><i style="width:${Math.min(100, Math.max(1, st.pct))}%"></i></i>
+      ${st.pct > 70 ? '<div class="tiny warnc">Getting full: save a backup and remove progress for playlists you no longer use.</div>' : ''}</div>
     ${st.damaged.length ? `<div class="card2"><div class="t">Some saved data couldn't be read (${st.damaged.length})</div><div class="tiny dim">The app started those parts fresh and kept the unreadable copies. They can't be repaired here. Removing them frees space.</div><div class="row2"><button class="sm" id="btnDamagedClear">Remove unreadable copies</button></div></div>` : ''}
-    <button id="btnDiagCopy">Copy diagnostics</button>
-    <p class="tiny dim">Counts and settings only. No login, no song or playlist names.</p>`;
+    <details class="tech"><summary>Technical details</summary>
+      ${topOps.length ? `<p class="tiny dim">Today: ${topOps.map(([k, n]) => `${esc(k)} ×${n}`).join(' · ')}</p>` : ''}
+      <p class="tiny dim">Spotify doesn't show how much of its limit is left or when it resets, so the app can't either. It counts its own requests and stops asking as soon as Spotify says no.</p>
+      ${d.events.length ? `<p class="tiny">Recent limits and errors</p>${d.events.slice(-10).reverse().map(e => `<div class="tiny dim">${new Date(e.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} · ${esc(e.kind)} · ${esc(e.detail)}</div>`).join('')}` : ''}
+      <button id="btnDiagCopy">Copy diagnostics</button>
+      <p class="tiny dim">Counts and settings only. No login, no song or playlist names.</p>
+    </details>`;
   $('actBody').innerHTML = h;
   $('actBody').querySelectorAll('[data-open]').forEach(b => b.onclick = () => openSession(b.dataset.open, b.dataset.name));
   $('actBody').querySelectorAll('[data-dismiss]').forEach(b => b.onclick = () => { dismissJournal(b.dataset.dismiss); openActivity(); });
