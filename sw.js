@@ -1,7 +1,7 @@
 // Music Manager service worker: lets the Home Screen app open without a connection.
 // Network first, always: when online you get the newest files from GitHub Pages; the saved copy is only used
 // when the network fails. Only this app's own files are stored. Spotify requests, tokens and audio never pass through here.
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 const CACHE = 'mm-shell-' + VERSION;
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'organize.js', 'hub.js', 'backup.js', 'sw-register.js', 'manifest.json',
                'icon-180.png', 'icon-192.png', 'icon-512.png'];

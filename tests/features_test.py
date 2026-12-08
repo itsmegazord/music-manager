@@ -210,7 +210,7 @@ with sync_playwright() as pw:
     pg.click('#btnBack'); pg.wait_for_selector('#plList .pcard')
     check('sorted today' in pg.inner_text('#helloStats') and '🔥' in pg.inner_text('#helloStats'), 'home shows streak and songs sorted today: ' + pg.inner_text('#helloStats'))
     # ---- Recently deleted: put the deleted Free Agents song back
-    pg.click('#btnSettings'); check('Recently deleted (1)' in pg.inner_text('#btnDeleted'), 'Settings shows Recently deleted (1)')
+    pg.click('#btnSettings'); check(re.search(r'Recently deleted\s*\(?1\)?', pg.inner_text('#btnDeleted')), 'Settings shows Recently deleted (1)')
     pg.click('#btnDeleted'); pg.click('#deletedList [data-i]'); pg.wait_for_selector('#deletedList .tag')
     check(first_song in uris('p_fa'), 'Put back returns the song to Free Agents')
     pg.click('#btnDeletedClose')

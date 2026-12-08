@@ -139,7 +139,7 @@ or have an OpenClaw script add the exact song links with the Spotify API.
 
 | Situation | In the app |
 |---|---|
-| New or reset phone | Install, log in, Settings › Restore from a backup. Then open playlists (rechecked with Spotify). |
+| New or reset phone | Install, log in, Settings › Restore a backup. Then open playlists (rechecked with Spotify). |
 | "Spotify paused the app" | Keep swiping (Silent or previews); Library works. Apply after the pause. Don't retry. |
 | Offline | Swiping, undo, Library, Activity work. Applying waits. |
 | A change didn't finish | Activity › Didn't finish › Finish safely. |
@@ -155,6 +155,7 @@ All tests use a fake Spotify (Playwright, Python). None touch a real account. Fr
 ```
 for t in release features liked ratelimit playback v12 offline art preview_csp recovery; do python3 -I tests/${t}_test.py . /tmp/shots; done
 python3 -I tests/stress_test.py . /tmp/shots            # 1k/5k/10k synthetic libraries, CPU 4x slower
+python3 -I tests/visual_shots.py . /tmp/shots [390x844] # screenshots of every main screen with real-looking covers; flags overflow and small controls
 mkdir -p /tmp/old && for f in index.html app.js organize.js hub.js backup.js sw.js sw-register.js style.css manifest.json version.json icon-180.png icon-192.png icon-512.png; do git show <previous tag or commit>:$f > /tmp/old/$f 2>/dev/null; done
 python3 -I tests/rollback_test.py . /tmp/old /tmp/shots  # this version's data under the previous release's code, and back
 python3 -I tests/update_test.py . /tmp/old               # a phone on the previous release updates to this one
@@ -196,6 +197,9 @@ Rolling back never restores songs or hearts already removed in Spotify.
 
 ## Version history
 
+- **1.3.1**: visual polish: grouped iOS-style Settings with sticky Done, switch toggles; Activity reorganized (caught-up state,
+  Needs attention, Change history feed, Technical details folded); calmer Home, swipe and lists (fewer borders and glows,
+  one metadata line); removed the striped band at the bottom of screens.
 - **1.3.0**: full backup and restore; storage compaction and self-recovery; deleted-playlist cleanup; clearer offline and
   paused outcomes; Needs a look guidance; 1.1 decisions count as heard; grouped Settings; long-use and stress tests.
 - **1.2.2**: previews fixed (CSP blocked Spotify's embed). **1.2.1**: sharp album art.
