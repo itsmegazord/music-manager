@@ -162,7 +162,7 @@ python3 -I tests/update_test.py . /tmp/old               # a phone on the previo
 ```
 
 1.3.0 baseline: release 44, features 52, liked 16, ratelimit 21, playback 14, v12 78, offline 6, art 1, preview_csp 9,
-recovery 51, stress 12, rollback 10 (vs 1.1.2 and 1.2.2), update 8 (from 1.1.2 and 1.2.2).
+recovery 57, stress 12, rollback 10 (vs 1.1.2 and 1.2.2), update 8 (from 1.1.2 and 1.2.2).
 Existing suites run with service workers blocked and CSP bypassed; `v12` (test 1) and `preview_csp` enforce the CSP.
 Lessons: fakes must behave like the real thing (real cover images; an embed that uses eval).
 
@@ -197,6 +197,7 @@ Rolling back never restores songs or hearts already removed in Spotify.
 
 ## Version history
 
+- **1.3.2**: Final review says "Nothing waiting" when empty; otherwise opens the permanent-delete list directly.
 - **1.3.1**: visual polish: grouped iOS-style Settings with sticky Done, switch toggles; Activity reorganized (caught-up state,
   Needs attention, Change history feed, Technical details folded); calmer Home, swipe and lists (fewer borders and glows,
   one metadata line); removed the striped band at the bottom of screens.

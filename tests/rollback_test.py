@@ -1,7 +1,7 @@
 # Rollback rehearsal: data made by this version opened by a previous release's code, then by this version again.
 # Labels say 1.1.2/1.2.0 for history; the old folder can hold any previous release. Fake Spotify only.
 # Run: python3 -I tests/rollback_test.py <repo dir> <dir with 1.1.2 files> <screenshot dir>
-import sys, pathlib, json
+import sys, pathlib, json, re
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright
 NEW = pathlib.Path(sys.argv[1]); OLD = pathlib.Path(sys.argv[2]); SHOTS = pathlib.Path(sys.argv[3]); SHOTS.mkdir(exist_ok=True)
@@ -51,7 +51,7 @@ with sync_playwright() as pw:
     check('Song C' in pg.inner_text('#stack .card.top'), '1.1.2 resumes the 1.2.0 session at the right song')
     check('1 to remove' in pg.inner_text('#swProgress'), f'1.1.2 sees the pending removal ({pg.inner_text("#swProgress")})')
     pg.click('#btnBack'); pg.wait_for_selector('.pcard', timeout=30000); pg.click('#btnSettings')
-    check('Recently deleted (1)' in pg.inner_text('#btnDeleted'), '1.1.2 still lists Recently deleted')
+    check(re.search(r'Recently deleted\s*\(?1\)?', pg.inner_text('#btnDeleted')), 'the previous release still lists Recently deleted')
     pg.screenshot(path=str(SHOTS / 'rollback_112.png'))
     check(not errs, f'1.1.2: no JS errors with 1.2.0 data ({errs})')
     after_old = pg.evaluate("Object.fromEntries(Object.keys(localStorage).filter(k => k.startsWith('mm_')).map(k => [k, localStorage.getItem(k)]))")
